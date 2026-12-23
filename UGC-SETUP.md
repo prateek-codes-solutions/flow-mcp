@@ -4,56 +4,27 @@ UGC Ad Maker turns a product photo and a photo of a person into a short vertical
 the product and talking about it. It runs on your Windows PC, writes the script with the Antigravity command-line
 tool (agy, installed and signed in during setup), and makes the video in Google Flow with your own Flow credits.
 
-## Setup (once)
+## Setup (once, about 10-15 minutes)
 
-Open **Antigravity**, start a new chat, and paste everything in the box below. Antigravity installs what is missing
-and puts a **UGC Ad Maker** icon on your desktop. Say yes when Windows asks for permission to install.
+1. Click **Start**, type **PowerShell**, and open **Windows PowerShell**.
+2. Copy this line, paste it into the blue window (right-click pastes), and press **Enter**:
 
-```text
-Please set up the "UGC Ad Maker" app on this Windows PC. Run each step in PowerShell, check it worked, and fix any
-problem before moving on. Do not change any other settings on this computer.
+   ```powershell
+   irm https://raw.githubusercontent.com/prateek-codes-solutions/flow-mcp/main/scripts/ugc-install.ps1 | iex
+   ```
 
-1. Install whatever of these is missing, with winget (accept the agreements):
-   - Node.js 22 or newer:  winget install -e --id OpenJS.NodeJS.LTS --accept-package-agreements --accept-source-agreements
-   - Git:                  winget install -e --id Git.Git --accept-package-agreements --accept-source-agreements
-   - Google Chrome:        winget install -e --id Google.Chrome --accept-package-agreements --accept-source-agreements
-   - FFmpeg:               winget install -e --id Gyan.FFmpeg --accept-package-agreements --accept-source-agreements
-   Check first with: node --version (must be v22 or higher), git --version, ffmpeg -version, and whether
-   "C:\Program Files\Google\Chrome\Application\chrome.exe" exists. After installing anything, reload PATH in the same
-   window with:
-   $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')
+3. Wait and watch. The setup goes through 7 steps and installs only what is missing: Node.js, Git, Google Chrome,
+   FFmpeg and the Antigravity command-line tool (agy), which writes the ad scripts. You only need to:
+   - click **Yes** when Windows asks for permission to install something;
+   - when a browser page opens for Antigravity, sign in with your Google account and click **Allow**, then come back
+     to the PowerShell window.
 
-2. Download the app into my home folder:
-   cd $HOME
-   If the folder "flow-mcp" already exists there, run: cd flow-mcp; git remote set-url origin https://github.com/prateek-codes-solutions/flow-mcp.git; git checkout main; git pull
-   Otherwise run: git clone https://github.com/prateek-codes-solutions/flow-mcp.git; cd flow-mcp
+At the end UGC Ad Maker opens in your browser and there is a **UGC Ad Maker** icon on your desktop. If a step goes
+wrong, the window says what to do; send a screenshot of it to whoever sent you this. Running the same line again
+repairs and updates the install (it never touches your ads).
 
-3. Build it, inside the flow-mcp folder:
-   npm install
-   npm run build
-   Both must finish without errors.
-
-4. The app writes every ad script with the Antigravity command-line tool (agy), running in the background.
-   The Antigravity app alone is not enough: agy must be installed AND signed in.
-   a. Check if it is installed: agy --version
-      (also try: & "$env:LOCALAPPDATA\agy\bin\agy.exe" --version)
-   b. If it is missing, install it in PowerShell with:
-      irm https://antigravity.google/cli/install.ps1 | iex
-      Then reload PATH as in step 1 and check agy --version again. If it still fails, find out why and fix it.
-   c. Sign it in: run  agy login  . It opens a browser window. Tell me: "Sign in to Antigravity in the browser
-      window that just opened, with your Google account, then reply done." Wait for my reply.
-   d. Prove it works in the background (this is exactly how the app uses it):
-      agy -p "Reply with the single word OK" --output-format json --print-timeout 120s
-      The output must contain "status":"SUCCESS". If it does not, run agy login again and repeat this check.
-      Do not go on to step 5 until it passes.
-
-5. Create the desktop icon:
-   powershell -ExecutionPolicy Bypass -File scripts\ugc-shortcut.ps1
-
-6. Start the app by opening "UGC Ad Maker.cmd" in the flow-mcp folder (or the new desktop icon). A black window and
-   then a browser page at http://127.0.0.1:8850 should open. Tell me when it is running. Do not sign in to Google Flow
-   for me (I do that inside the app) and do not make an ad.
-```
+The app lives in the `flow-mcp` folder in your user folder. Logs are in the `.ugc-ad-maker` folder in your user
+folder: `install.log` (setup), `log.txt` (making ads) and `update.log` (updates).
 
 ## How to use it
 
@@ -96,6 +67,8 @@ retries on its own, so no more credits are spent. What to do:
   before trying again.
 - "signed out": click **Sign in again** for that account.
 - "refused" or "policy": try a different photo of the person, or change what they say.
+- "Antigravity could not write the script" or "not signed in": paste the setup line into PowerShell again. It signs
+  Antigravity in again and checks it works.
 - Anything else: start a new ad and try once more. If it happens again, send the message on the page (and the
   file `log.txt` in the `.ugc-ad-maker` folder inside your user folder) to whoever set this up for you.
 
@@ -105,3 +78,6 @@ When the app shows **A new version of UGC Ad Maker is ready**, click **Update no
 minute, the black window restarts the app by itself, and the page reloads. Updating never spends credits. You can
 update when no ad is being made; to look for a new version yourself, click **Check for updates** at the bottom of the
 page.
+
+If an update fails, the page says why (details in `update.log` in the `.ugc-ad-maker` folder). Close the black
+window, then paste the setup line into PowerShell again: it repairs the install and brings it up to date.

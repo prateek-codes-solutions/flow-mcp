@@ -245,7 +245,7 @@
       if (-not $signed) { Stop-Install 'Antigravity is not signed in. Paste the line again and sign in with your Google account when the page opens.' }
     }
     $who = (Invoke-Quiet $state.agy @('login', '--status')).out | Select-Object -First 1
-    Show-Ok "Signed in. $who"
+    if ($who) { Show-Ok $who } else { Show-Ok 'Signed in' }
 
     # 5 ------------------------------------------------------------------------------------------------------------
     Show-Step 5 'Checking that Antigravity works in the background (up to 2 minutes)'
@@ -254,7 +254,10 @@
       Show-Tail ($state.agyOut -split "`n") 5
       Show-Say 'Usually signing in again fixes this.'
       Wait-Enter 'Press Enter to sign in again'
-      $null = Invoke-BrowserLogin
+      # Already signed in, so --status cannot tell when this sign-in is done: let the friend say so.
+      Write-Host '      A browser page will open. Sign in with your Google account and click Allow.' -ForegroundColor White
+      & $state.agy login
+      Wait-Enter 'When you have clicked Allow in the browser, press Enter here'
       Show-Busy 'checking again...'
       if (-not (Test-Background)) {
         Show-Tail ($state.agyOut -split "`n") 5
