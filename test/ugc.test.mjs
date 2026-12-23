@@ -1,7 +1,7 @@
 // UGC Ad Maker: the plan, the money maths, the script parsing and the whole pipeline with fake workers. No browser, no
 // Flow, no Antigravity, no credits.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -21,7 +21,7 @@ const levels = (seconds, start, end, { floor = -38, dips = [] } = {}) =>
     if (t < start || t >= end) return floor;
     return dips.some(([a, b]) => t >= a && t < b) ? -30 : -18;
   });
-const { Ad } = await import("../dist/ugc.js");
+const { Ad, Updater, updateGuard, RESTART_CODE } = await import("../dist/ugc.js");
 
 const script = (n) => ({
   model_description: "A woman in her late twenties with shoulder-length black hair",
@@ -378,5 +378,111 @@ describe("pipeline with fake workers", () => {
       assert.equal(ad.phase, phase, `${finalSeconds} s`);
       if (phase === "stopped") assert.match(ad.error.message, /seconds long instead of about 13\.4/);
     }
+  });
+});
+
+describe("one-click update", () => {
+  const FORK_URL = "https://github.com/prateek-codes-solutions/flow-mcp.git";
+  // A fake git/npm: answers by the command line, records every call. Unknown commands succeed with no output.
+  function fakeRun(answers = {}) {
+    const calls = [];
+    const run = async (cmd, args) => {
+      const line = `${cmd} ${args.join(" ")}`;
+      calls.push(line);
+      const a = answers[line];
+      return typeof a === "function" ? a() : (a ?? { code: 0, out: "" });
+    };
+    return { run, calls };
+  }
+  const ok = (out) => ({ code: 0, out });
+  const friend = (extra = {}) => ({
+    "git log -1 --format=%h %cs": ok("abc1234 2026-12-20\n"),
+    "git rev-parse --abbrev-ref HEAD": ok("main\n"),
+    "git remote get-url origin": ok(FORK_URL + "\n"),
+    "git rev-list --count abc1234..origin/main": ok("2\n"),
+    "git rev-parse --short origin/main": ok("def5678\n"),
+    "git log --format=%s abc1234..origin/main -5": ok("Catchier scripts\nSofter joins\n"),
+    ...extra,
+  });
+  async function updater(answers) {
+    const { run, calls } = fakeRun(answers);
+    const exits = [];
+    const u = new Updater(run, (code) => exits.push(code), join(scratch, "update.log"));
+    u.delayMs = 0;
+    await u.load();
+    return { u, calls, exits };
+  }
+
+  test("the restart exit code the launcher loops on is 75", () => {
+    assert.equal(RESTART_CODE, 75);
+  });
+
+  test("only a clone of the fork on main may update itself", () => {
+    assert.equal(updateGuard("main", FORK_URL), null);
+    assert.equal(updateGuard("main\n", "https://github.com/Prateek-Codes-Solutions/flow-mcp"), null);
+    assert.equal(updateGuard("main", "D:\\wt\\ugc-scratch\\prateek-codes-solutions\\flow-mcp.git"), null);
+    for (const [branch, remote] of [["feat/ugc-update-button", FORK_URL], ["HEAD", FORK_URL], ["main", "https://github.com/GTAI-1/flow-mcp"], ["main", ""], ["", FORK_URL]])
+      assert.equal(updateGuard(branch, remote), "Updates are managed by hand in this copy.", `${branch} ${remote}`);
+  });
+
+  test("a friend install that is behind sees the changes; checks are cached for 10 minutes unless forced", async () => {
+    const { u, calls } = await updater(friend());
+    assert.deepEqual(u.running, { sha: "abc1234", date: "2026-12-20" });
+    assert.deepEqual(await u.check(), { state: "available", current: "abc1234", latest: "def5678", changes: ["Catchier scripts", "Softer joins"], message: null });
+    await u.check();
+    assert.equal(calls.filter((c) => c === "git fetch --quiet origin main").length, 1);
+    await u.check(true);
+    assert.equal(calls.filter((c) => c === "git fetch --quiet origin main").length, 2);
+  });
+
+  test("up to date, dev copy, no git, not a repo, offline", async () => {
+    assert.equal((await (await updater(friend({ "git rev-list --count abc1234..origin/main": ok("0\n") }))).u.check()).state, "up-to-date");
+    const dev = await updater(friend({ "git rev-parse --abbrev-ref HEAD": ok("feat/ugc-update-button\n") }));
+    assert.deepEqual(await dev.u.check(), { state: "unavailable", current: "abc1234", latest: null, changes: [], message: "Updates are managed by hand in this copy." });
+    assert.ok(!dev.calls.some((c) => c.includes("fetch")), "never fetches in a dev copy");
+    assert.match((await (await updater({ "git log -1 --format=%h %cs": { code: null, out: "spawn git ENOENT" } })).u.check()).message, /Git is not installed/);
+    assert.match((await (await updater({ "git log -1 --format=%h %cs": { code: 128, out: "fatal: not a git repository" } })).u.check()).message, /not a git copy/);
+    const off = await (await updater(friend({ "git fetch --quiet origin main": { code: 128, out: "Could not resolve host" } }))).u.check();
+    assert.equal(off.state, "unavailable");
+    assert.match(off.message, /internet/);
+  });
+
+  test("update: fetch, reset, install, build, then exit 75", async () => {
+    const { u, calls, exits } = await updater(friend());
+    await u.start(null);
+    assert.equal(u.busy, true);
+    assert.equal((await u.check(true)).state, "updating", "a check during an update does not touch git");
+    await u.job;
+    const from = calls.indexOf("git fetch origin main");
+    assert.deepEqual(calls.slice(from), ["git fetch origin main", "git reset --hard origin/main", "npm install --no-audit --no-fund", "npm run build"]);
+    assert.deepEqual(exits, [75]);
+    assert.equal((await u.check()).state, "restarting");
+    assert.match(readFileSync(join(scratch, "update.log"), "utf8"), /\$ npm run build/);
+  });
+
+  test("a failed step keeps the old app running and says why", async () => {
+    const { u, calls, exits } = await updater(friend({ "npm install --no-audit --no-fund": { code: 1, out: "npm ERR! network\nnpm ERR! ETIMEDOUT" } }));
+    await u.start(null);
+    await u.job;
+    assert.deepEqual(exits, []);
+    assert.ok(!calls.includes("npm run build"));
+    const v = await u.check();
+    assert.equal(v.state, "failed");
+    assert.match(v.message, /^The update could not install what the app needs\.\n.*ETIMEDOUT/s);
+    assert.equal(u.busy, false);
+    assert.equal((await u.check(true)).state, "available", "after a failed update the running version is still behind, so it can be tried again");
+  });
+
+  test("refused with 409 while an ad is made, in a dev copy, or when already updating", async () => {
+    const { u, calls } = await updater(friend());
+    await assert.rejects(u.start("An ad is being made. Update when it is finished."), (e) => e.code === 409 && /ad is being made/.test(e.message));
+    assert.equal(u.busy, false);
+    const dev = await updater(friend({ "git remote get-url origin": ok("https://github.com/GTAI-1/flow-mcp\n") }));
+    await assert.rejects(dev.u.start(null), (e) => e.code === 409 && /managed by hand/.test(e.message));
+    assert.ok(!dev.calls.some((c) => c.includes("reset")), "never resets a copy that is not a friend install");
+    await u.start(null);
+    await assert.rejects(u.start(null), (e) => e.code === 409);
+    await u.job;
+    assert.equal(calls.filter((c) => c.includes("reset")).length, 1);
   });
 });

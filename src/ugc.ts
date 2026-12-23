@@ -713,6 +713,165 @@ const IMAGE_TYPES: Record<string, { ext: string; magic: (b: Buffer) => boolean }
   "image/webp": { ext: ".webp", magic: (b) => b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP" },
 };
 
+// ---------------------------------------------------------------------------------------------------------------------
+// One-click update. Only a friend's install (a clone of the fork, on main) updates itself: it fetches origin/main,
+// resets to it, installs, builds and exits with RESTART_CODE; "UGC Ad Maker.cmd" then starts the new version.
+
+export const RESTART_CODE = 75;
+const FORK = "prateek-codes-solutions/flow-mcp";
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const CHECK_EVERY_MS = 10 * 60_000;
+
+export type UpdateState = "up-to-date" | "available" | "unavailable" | "updating" | "failed" | "restarting";
+export interface UpdateView {
+  state: UpdateState;
+  current: string | null;
+  latest: string | null;
+  changes: string[];
+  message: string | null;
+}
+// code null = the program could not be started, or timed out.
+export type Run = (cmd: "git" | "npm", args: string[], timeoutMs: number) => Promise<{ code: number | null; out: string }>;
+
+// null = this copy may update itself; otherwise why not. Never lets the owner's dev worktree (a feature branch) or any
+// other clone be reset.
+export function updateGuard(branch: string, remote: string): string | null {
+  return branch.trim() === "main" && remote.replace(/\\/g, "/").toLowerCase().includes(FORK) ? null : "Updates are managed by hand in this copy.";
+}
+
+const runIn: Run = (cmd, args, timeoutMs) =>
+  new Promise((ok) => {
+    const opts = { cwd: ROOT, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } };
+    // npm is npm.cmd on Windows, which only starts through a shell. Every argument is a fixed string from this file.
+    const child = cmd === "npm" && IS_WIN ? spawn(["npm.cmd", ...args].join(" "), { ...opts, shell: true }) : spawn(cmd, args, opts);
+    let out = "";
+    child.stdout?.on("data", (b: Buffer) => (out += b.toString()));
+    child.stderr?.on("data", (b: Buffer) => (out += b.toString()));
+    const timer = setTimeout(() => child.kill(), timeoutMs);
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      ok({ code: null, out: `${out}\n${e.message}` });
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      ok({ code, out });
+    });
+  });
+
+export class Updater {
+  running: { sha: string; date: string } | null = null;
+  delayMs = 1500;
+  job: Promise<void> | null = null;
+  private gitMissing = false;
+  private view: UpdateView = { state: "unavailable", current: null, latest: null, changes: [], message: null };
+  private checkedAt = 0;
+  private checking: Promise<UpdateView> | null = null;
+
+  constructor(
+    private run: Run,
+    private exit: (code: number) => void,
+    private logFile = join(APP_HOME, "update.log"),
+  ) {}
+
+  get busy(): boolean {
+    return this.view.state === "updating" || this.view.state === "restarting";
+  }
+
+  // The version in memory: what is running, even if the files on disk changed since.
+  async load(): Promise<void> {
+    const r = await this.run("git", ["log", "-1", "--format=%h %cs"], 15_000);
+    this.gitMissing = r.code === null;
+    const [sha, date] = r.out.trim().split(" ");
+    this.running = r.code === 0 && sha ? { sha, date: date ?? "" } : null;
+    this.view.current = this.running?.sha ?? null;
+  }
+
+  private git = async (args: string[], timeoutMs = 15_000): Promise<string | null> => {
+    const r = await this.run("git", args, timeoutMs);
+    return r.code === 0 ? r.out.trim() : null;
+  };
+
+  private set(state: UpdateState, message: string | null, rest: Partial<UpdateView> = {}): UpdateView {
+    this.view = { ...this.view, latest: null, changes: [], ...rest, state, message };
+    return this.view;
+  }
+
+  async check(force = false): Promise<UpdateView> {
+    if (this.busy || (!force && this.checkedAt && Date.now() - this.checkedAt < CHECK_EVERY_MS)) return this.view;
+    this.checking ??= this.fresh().finally(() => {
+      this.checkedAt = Date.now();
+      this.checking = null;
+    });
+    return this.checking;
+  }
+
+  private async fresh(): Promise<UpdateView> {
+    if (!this.running)
+      return this.set("unavailable", this.gitMissing ? "Git is not installed, so this copy cannot update itself." : "This app folder is not a git copy, so it cannot update itself.");
+    const blocked = updateGuard((await this.git(["rev-parse", "--abbrev-ref", "HEAD"])) ?? "", (await this.git(["remote", "get-url", "origin"])) ?? "");
+    if (blocked) return this.set("unavailable", blocked);
+    if ((await this.git(["fetch", "--quiet", "origin", "main"], 30_000)) === null) return this.set("unavailable", "Could not check for updates. Is the internet on?");
+    // Compared with the running version, not HEAD: after a failed update HEAD is already new but the app is not.
+    const range = `${this.running.sha}..origin/main`;
+    const behind = Number(await this.git(["rev-list", "--count", range]));
+    const latest = await this.git(["rev-parse", "--short", "origin/main"]);
+    if (!Number.isFinite(behind) || !latest) return this.set("unavailable", "Could not check for updates.");
+    if (behind === 0) return this.set("up-to-date", null, { latest });
+    const changes = ((await this.git(["log", "--format=%s", range, "-5"])) ?? "").split(/\r?\n/).filter(Boolean);
+    return this.set("available", null, { latest, changes });
+  }
+
+  // Throws HttpError when it will not start; otherwise the update runs on in `job`.
+  async start(blocker: string | null): Promise<void> {
+    if (this.busy) throw new HttpError(409, "The app is already updating.");
+    if (blocker) throw new HttpError(409, blocker);
+    this.set("updating", null);
+    // Checked again here, right before a reset --hard, whatever the page was told earlier.
+    const blocked = !this.running
+      ? "This copy cannot update itself."
+      : updateGuard((await this.git(["rev-parse", "--abbrev-ref", "HEAD"])) ?? "", (await this.git(["remote", "get-url", "origin"])) ?? "");
+    if (blocked) {
+      this.set("unavailable", blocked);
+      throw new HttpError(409, blocked);
+    }
+    this.job = this.apply();
+  }
+
+  private async apply(): Promise<void> {
+    const steps: [string, "git" | "npm", string[], number][] = [
+      ["download the new version", "git", ["fetch", "origin", "main"], 120_000],
+      ["switch to the new version", "git", ["reset", "--hard", "origin/main"], 60_000],
+      ["install what the app needs", "npm", ["install", "--no-audit", "--no-fund"], 10 * 60_000],
+      ["prepare the app", "npm", ["run", "build"], 5 * 60_000],
+    ];
+    const write = (s: string) => {
+      try {
+        mkdirSync(APP_HOME, { recursive: true });
+        appendFileSync(this.logFile, s);
+      } catch {
+        // The update log must never stop the update.
+      }
+    };
+    write(`\n=== ${new Date().toISOString()} update from ${this.running?.sha}\n`);
+    log("update started");
+    for (const [what, cmd, args, timeoutMs] of steps) {
+      const r = await this.run(cmd, args, timeoutMs);
+      write(`$ ${cmd} ${args.join(" ")}\n${r.out}\n-> exit ${r.code}\n`);
+      if (r.code !== 0) {
+        const last = r.out.trim().split(/\r?\n/).slice(-6).join("\n");
+        log(`update failed at: ${cmd} ${args.join(" ")} (exit ${r.code})`);
+        this.set("failed", `The update could not ${what}.${last ? `\n${last}` : ""}`);
+        this.checkedAt = Date.now(); // the page keeps seeing "failed" until a forced check or the next due one
+        return;
+      }
+    }
+    log("update done, restarting");
+    this.set("restarting", "Updated. Restarting...");
+    await sleep(this.delayMs); // lets the page's next poll see "restarting"
+    this.exit(RESTART_CODE);
+  }
+}
+
 const LANGUAGES: Language[] = ["Hinglish", "Hindi", "English"];
 const text = (v: unknown, name: string, max: number): string => {
   if (typeof v !== "string" || !v.trim()) throw new HttpError(400, `Please fill in ${name}.`);
@@ -720,7 +879,7 @@ const text = (v: unknown, name: string, max: number): string => {
   return v.trim();
 };
 
-function startServer(deps: Deps, workers: Record<AccountNo, McpWorker>) {
+function startServer(deps: Deps, workers: Record<AccountNo, McpWorker>, updater: Updater) {
   token = randomBytes(24).toString("hex");
   const allowedHosts = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
   let current: Ad | null = null;
@@ -757,7 +916,20 @@ function startServer(deps: Deps, workers: Record<AccountNo, McpWorker>) {
       return json(res, 200, {
         accounts: ACCOUNTS.map((n) => ({ n, signedIn: accounts[n].signedIn, loggingIn: accounts[n].loggingIn, message: accounts[n].message })),
         job: current ? current.view(token) : null,
+        version: updater.running,
       });
+    }
+
+    if (route === "GET /api/update") return json(res, 200, await updater.check(url.searchParams.get("force") === "1"));
+
+    if (route === "POST /api/update") {
+      const blocker = busy()
+        ? "An ad is being made. Update when it is finished."
+        : ACCOUNTS.some((n) => accounts[n].loggingIn)
+          ? "Finish signing in first, then update."
+          : null;
+      await updater.start(blocker);
+      return json(res, 200, { state: "updating" });
     }
 
     if (route === "POST /api/upload") {
@@ -785,6 +957,7 @@ function startServer(deps: Deps, workers: Record<AccountNo, McpWorker>) {
       if (account !== 1 && account !== 2) throw new HttpError(400, "Pick Account 1 or Account 2.");
       const n = account as AccountNo;
       if (busy()) throw new HttpError(409, "Wait until the current ad is finished before logging in.");
+      if (updater.busy) throw new HttpError(409, "The app is updating. Wait a minute.");
       if (accounts[n].loggingIn) throw new HttpError(409, `Account ${n} is already being signed in. Finish in its Chrome window.`);
       if (n === 2 && !accounts[1].signedIn) throw new HttpError(400, "Sign in to Account 1 first.");
       void login(n, workers[n]);
@@ -793,6 +966,7 @@ function startServer(deps: Deps, workers: Record<AccountNo, McpWorker>) {
 
     if (route === "POST /api/ad") {
       if (busy()) throw new HttpError(409, "An ad is already being made. Wait for it to finish.");
+      if (updater.busy) throw new HttpError(409, "The app is updating. Wait a minute, then make your ad.");
       const b = await bodyJson(req);
       const length = Number(b.length);
       if (length !== 16 && length !== 32) throw new HttpError(400, "Pick a length: 16 seconds or 32 seconds.");
@@ -861,7 +1035,14 @@ async function main() {
   loadAccounts();
   const workers: Record<AccountNo, McpWorker> = { 1: new McpWorker(1), 2: new McpWorker(2) };
   const deps: Deps = { worker: (n) => workers[n], agy: runAgy, probe, levels, open: (f) => openUrl(f), signedOut: markSignedOut };
-  const server = startServer(deps, workers);
+  const updater = new Updater(runIn, (code) => {
+    shutdown();
+    server.close();
+    server.closeAllConnections();
+    process.exit(code);
+  });
+  await updater.load();
+  const server = startServer(deps, workers, updater);
   const address = `http://127.0.0.1:${PORT}`;
   const browser = process.env.UGC_NO_BROWSER !== "1";
 
