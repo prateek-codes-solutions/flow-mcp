@@ -33,10 +33,12 @@ problem before moving on. Do not change any other settings on this computer.
    npm run build
    Both must finish without errors.
 
-4. Check the Antigravity command-line tool works, because the app uses it to write ad scripts:
-   agy --version
-   If that fails, find out why and fix it (it is normally installed with Antigravity, in
-   %LOCALAPPDATA%\agy\bin). If it is not signed in, run: agy login  and ask me to finish signing in.
+4. Install the Antigravity command-line tool (agy), because the app uses it to write ad scripts:
+   Check first with: agy --version   (also try: & "$env:LOCALAPPDATA\agy\bin\agy.exe" --version)
+   If it is missing, install it in PowerShell with:
+   irm https://antigravity.google/cli/install.ps1 | iex
+   Then reload PATH as in step 1 and check agy --version again. If it still fails, find out why and fix it.
+   If it is not signed in, run: agy login  and ask me to finish signing in in the browser.
 
 5. Create the desktop icon:
    powershell -ExecutionPolicy Bypass -File scripts\ugc-shortcut.ps1
