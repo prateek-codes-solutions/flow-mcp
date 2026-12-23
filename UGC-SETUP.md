@@ -25,8 +25,8 @@ problem before moving on. Do not change any other settings on this computer.
 
 2. Download the app into my home folder:
    cd $HOME
-   If the folder "flow-mcp" already exists there, run: cd flow-mcp; git pull
-   Otherwise run: git clone https://github.com/GTAI-1/flow-mcp.git; cd flow-mcp
+   If the folder "flow-mcp" already exists there, run: cd flow-mcp; git remote set-url origin https://github.com/prateek-codes-solutions/flow-mcp.git; git checkout main; git pull
+   Otherwise run: git clone https://github.com/prateek-codes-solutions/flow-mcp.git; cd flow-mcp
 
 3. Build it, inside the flow-mcp folder:
    npm install
