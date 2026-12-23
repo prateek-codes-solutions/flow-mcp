@@ -12,7 +12,7 @@ process.env.UGC_ADS_DIR = join(scratch, "ads");
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
 const plan = await import("../dist/ugc-plan.js");
-const { clipPlan, clipCost, chooseAccounts, wordLimit, countWords, tooLong, agyPrompt, scriptSchema, parseAgyOutput, flowPrompt, speechWindow, clipTrims, keptSeconds } = plan;
+const { clipPlan, clipCost, chooseAccounts, wordLimit, countWords, tooLong, agyPrompt, scriptSchema, parseAgyOutput, flowPrompt, speechWindow, clipTrims, keptSeconds, expectedSeconds, TRANSITION } = plan;
 
 // 50 ms RMS levels: room tone at `floor` dB, speech at -18 dB from `start` to `end` seconds, with optional quiet dips.
 const levels = (seconds, start, end, { floor = -38, dips = [] } = {}) =>
@@ -174,6 +174,13 @@ describe("clipTrims", () => {
       { from: 0.33, to: 5.8, fade_in: 0.03, fade_out: 0.06, crop: { w: 0.9 } },
     ]);
     assert.equal(keptSeconds(t), 14.05);
+    assert.equal(expectedSeconds(t), 13.85);
+  });
+  test("expected length takes 0.2 s off per dissolve join", () => {
+    assert.deepEqual(TRANSITION, { type: "dissolve", seconds: 0.2 });
+    const t = clipTrims([{ start: 0.5, end: 8.5 }, { start: 0.45, end: 5 }, { start: 0.5, end: 8.5 }, { start: 0.45, end: 5 }], [10, 6, 10, 6]);
+    assert.equal(expectedSeconds(t), Math.round((keptSeconds(t) - 0.6) * 1000) / 1000);
+    assert.equal(expectedSeconds(t.slice(0, 1)), keptSeconds(t.slice(0, 1)));
   });
   test("clamped to the clip, no fade on an untouched edge, a clip without speech kept whole", () => {
     const t = clipTrims([{ start: 0.05, end: 9.9 }, null, { start: 1, end: 9 }, { start: 0.5, end: 5.9 }], [10, 6, 10, 6]);
@@ -232,8 +239,9 @@ describe("pipeline with fake workers", () => {
   writeFileSync(photo, "x");
 
   // failAt: the clip number whose job fails. Every call is recorded as [account, tool].
-  // Odd clips are 10 s with speech 0.5-8.5 s, even clips 6 s with speech 0.45-5 s. Kept: 16 s ad 13.6 s, 32 s reel 26.89 s.
-  const kept = { 16: 13.6, 32: 26.89 };
+  // Odd clips are 10 s with speech 0.5-8.5 s, even clips 6 s with speech 0.45-5 s. Kept: 16 s ad 13.6 s, 32 s reel 26.89 s;
+  // minus 0.2 s per dissolve join: 13.4 s and 26.29 s.
+  const kept = { 16: 13.4, 32: 26.29 };
   function fakes({ credits = { 1: 500, 2: 500 }, failAt = 0, length = 32, finalSeconds = kept[length] } = {}) {
     const calls = [];
     let job = 0;
@@ -303,13 +311,14 @@ describe("pipeline with fake workers", () => {
       { from: 0.38, to: 8.75, fade_in: 0.03, fade_out: 0.06 },
       { from: 0.33, to: 5.6, fade_in: 0.03, fade_out: 0.06, crop: { w: 0.9 } },
     ]);
+    assert.deepEqual(assembleCall[2].transition, { type: "dissolve", seconds: 0.2 });
     const v = ad.view("t");
     assert.equal(v.quote.total, 96);
     assert.deepEqual(v.clips.map((c) => c.status), ["done", "done", "done", "done"]);
     assert.equal(v.script.lines.length, 4);
     assert.match(v.final.url, /^\/media\?path=.*final\.mp4&token=t$/);
-    assert.equal(v.final.seconds, 26.9);
-    assert.match(ad.step, /Your 26\.9-second ad is ready/);
+    assert.equal(v.final.seconds, 26.3);
+    assert.match(ad.step, /Your 26\.3-second ad is ready/);
     assert.equal(opened.length, 1);
   });
 
@@ -361,13 +370,13 @@ describe("pipeline with fake workers", () => {
     assert.equal(ad.error.clip, 1);
   });
 
-  test("the finished length is checked against the kept seconds, within half a second", async () => {
-    for (const [finalSeconds, phase] of [[13.6, "done"], [14.05, "done"], [13.1, "done"], [14.2, "stopped"], [16, "stopped"]]) {
+  test("the finished length is checked against the kept seconds minus the dissolves, within half a second", async () => {
+    for (const [finalSeconds, phase] of [[13.4, "done"], [13.85, "done"], [12.9, "done"], [14.0, "stopped"], [12.8, "stopped"], [16, "stopped"]]) {
       const { deps } = fakes({ length: 16, finalSeconds });
       const ad = new Ad(request(16), `test-len-${finalSeconds}`);
       await runTo(ad, deps);
       assert.equal(ad.phase, phase, `${finalSeconds} s`);
-      if (phase === "stopped") assert.match(ad.error.message, /seconds long instead of about 13\.6/);
+      if (phase === "stopped") assert.match(ad.error.message, /seconds long instead of about 13\.4/);
     }
   });
 });

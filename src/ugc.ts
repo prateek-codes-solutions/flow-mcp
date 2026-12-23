@@ -22,7 +22,8 @@ import {
   clipPlan,
   clipTrims,
   flowPrompt,
-  keptSeconds,
+  TRANSITION,
+  expectedSeconds,
   parseAgyOutput,
   retryNoteFor,
   scriptSchema,
@@ -410,10 +411,10 @@ export class Ad {
       windows.push(w);
     }
     const trims = clipTrims(windows, durations);
-    const expected = keptSeconds(trims);
+    const expected = expectedSeconds(trims);
     log(`[ad ${this.id}] speech ${JSON.stringify(windows)} trims ${JSON.stringify(trims)} expected ${expected} s`);
     this.step = "Joining the clips into one video";
-    const r = await this.patient(d.worker(a), "flow_assemble", { project: this.project, clips, trims, loudness: -14, output_name: "final" });
+    const r = await this.patient(d.worker(a), "flow_assemble", { project: this.project, clips, trims, transition: TRANSITION, loudness: -14, output_name: "final" });
     const out = r.output as string | undefined;
     if (!out || !existsSync(out)) throw new Error("Joining the clips did not produce a video");
     const final = join(this.dir, "final.mp4");

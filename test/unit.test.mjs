@@ -162,3 +162,23 @@ describe("Google speech limits", async () => {
     assert.equal(perMinuteWait(e), undefined);
   });
 });
+
+describe("assemble transitions", async () => {
+  const { transitionOffsets } = await import("../dist/assemble.js");
+  test("each xfade starts at the running length minus the transition, and every join shortens the film", () => {
+    const two = transitionOffsets([8.68, 5.37], 0.2);
+    assert.deepEqual(two.offsets.map((x) => Number(x.toFixed(3))), [8.48]);
+    assert.equal(Number(two.length.toFixed(3)), 13.85);
+    const four = transitionOffsets([8, 5, 8, 5], 0.2);
+    assert.deepEqual(four.offsets.map((x) => Number(x.toFixed(3))), [7.8, 12.6, 20.4]);
+    assert.equal(Number(four.length.toFixed(3)), 25.4);
+    assert.deepEqual(transitionOffsets([6], 0.2), { offsets: [], length: 6 });
+  });
+  test("flow_assemble takes a dissolve or flash of 0.05-1 s", () => {
+    const t = z.object(shapes.assemble).shape.transition;
+    assert.ok(t.safeParse({ type: "dissolve", seconds: 0.2 }).success);
+    assert.ok(t.safeParse({ type: "flash", seconds: 1 }).success);
+    assert.ok(!t.safeParse({ type: "wipe", seconds: 0.2 }).success);
+    assert.ok(!t.safeParse({ type: "dissolve", seconds: 2 }).success);
+  });
+});

@@ -364,6 +364,11 @@ export function clipTrims(windows: (SpeechWindow | null)[], durations: number[])
 
 export const keptSeconds = (trims: ClipTrim[]): number => r3(trims.reduce((s, t) => s + t.to - t.from, 0));
 
+// A short soft dissolve at every join (owner's pick after watching previews, 2026-12-23). Each join overlaps the clips by
+// its length, so the ad is that much shorter per join.
+export const TRANSITION = { type: "dissolve", seconds: 0.2 } as const;
+export const expectedSeconds = (trims: ClipTrim[]): number => r3(keptSeconds(trims) - TRANSITION.seconds * Math.max(0, trims.length - 1));
+
 // The first block is byte-identical in every clip of an ad, so the clips match; only the camera and the line differ.
 export function flowPrompt(script: Script, productName: string, clipIndex: number, seconds: number, language: Language): string {
   const p = script.pronoun;
