@@ -375,13 +375,13 @@ function renderPhoto(box) {
   if (box.dataset.html === html) return;
   box.innerHTML = html; box.dataset.html = html;
   const drop = box.querySelector(".drop"), input = box.querySelector("input");
-  input.onchange = () => input.files[0] && upload(box, input.files[0]);
+  input.onchange = () => { const f = input.files[0]; input.value = ""; if (f) upload(box, f); }; // reset so the same file can be picked again
   drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
   drop.ondragleave = () => drop.classList.remove("over");
   drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); e.dataTransfer.files[0] && upload(box, e.dataTransfer.files[0]); };
   const img = box.querySelector("img");
   if (img) img.onerror = () => { form[field] = null; save(); box.dataset.html = ""; renderForm(); }; // file gone on the app's side
-  if (p) drop.onclick = (e) => e.preventDefault(); // only "Change" replaces a chosen photo
+  if (p) drop.onclick = (e) => { if (e.target !== input) e.preventDefault(); }; // only "Change" (which clicks the input) replaces a chosen photo
 }
 
 async function upload(box, file) {
