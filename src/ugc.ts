@@ -20,10 +20,13 @@ import {
   chooseAccounts,
   clipCost,
   clipPlan,
+  clipTrims,
   flowPrompt,
+  keptSeconds,
   parseAgyOutput,
   retryNoteFor,
   scriptSchema,
+  speechWindow,
   tooLong,
   type AccountNo,
   type AdInput,
@@ -45,6 +48,7 @@ const PAGE = fileURLToPath(new URL("../studio/ugc.html", import.meta.url));
 const WORKER = fileURLToPath(new URL("./index.js", import.meta.url));
 const LOGIN = fileURLToPath(new URL("./login.js", import.meta.url));
 const FFPROBE = process.env.FLOW_MCP_FFPROBE ?? "ffprobe";
+const FFMPEG = process.env.FLOW_MCP_FFMPEG ?? "ffmpeg";
 const MAX_UPLOAD = 20 * 1024 * 1024;
 const CLIP_DEADLINE_MS = 20 * 60_000;
 const ACCOUNTS: AccountNo[] = [1, 2];
@@ -92,6 +96,8 @@ export interface Deps {
   worker(n: AccountNo): Worker;
   agy(args: string[], cwd: string): Promise<AgyResult>;
   probe(file: string): Promise<{ audio: boolean; duration: number }>;
+  // RMS level in dB of each 50 ms of a clip's sound, in order.
+  levels(file: string): Promise<number[]>;
   open(file: string): void;
   signedOut(n: AccountNo): void;
 }
@@ -142,6 +148,7 @@ export class Ad {
   plan: Clip[];
   clipState: { status: "waiting" | "rendering" | "done" | "failed"; progress: number | null }[];
   final: string | null = null;
+  seconds: number | null = null;
   error: { message: string; account: number | null; clip: number | null } | null = null;
   readonly startedAt = new Date().toISOString();
   finishedAt: string | null = null;
@@ -188,7 +195,7 @@ export class Ad {
       script: this.script ? { lines: this.script.clips.map((c, i) => ({ clip: plan[i].n, seconds: plan[i].seconds, account: plan[i].account, text: c.line })) } : null,
       quote: this.rows ? { rows: this.rows, total: this.total, perAccount: this.perAccount } : null,
       clips: plan.map((c, i) => ({ clip: c.n, seconds: c.seconds, account: c.account, ...this.clipState[i] })),
-      final: this.final ? { path: this.final, url: mediaUrl(this.final, token) } : null,
+      final: this.final ? { path: this.final, url: mediaUrl(this.final, token), seconds: this.seconds } : null,
       error: this.error,
       startedAt: this.startedAt,
       finishedAt: this.finishedAt,
@@ -392,20 +399,37 @@ export class Ad {
     const a = this.plan[0].account;
     this.where = { account: a, clip: null };
     const clips = this.plan.map((c) => join(this.dir, `scene-${pad(c.n)}.mp4`));
-    const r = await this.patient(d.worker(a), "flow_assemble", { project: this.project, clips, loudness: -14, output_name: "final" });
+    // Cut the room tone around each clip's line, so the ad jumps from the last word of one clip to the first of the next.
+    this.step = "Trimming the quiet bits between the clips";
+    const durations: number[] = [];
+    const windows: ReturnType<typeof speechWindow>[] = [];
+    for (const [i, f] of clips.entries()) {
+      durations.push((await d.probe(f)).duration);
+      const w = speechWindow(await d.levels(f));
+      if (!w) log(`[ad ${this.id}] clip ${this.plan[i].n}: no clear speech found, kept whole`);
+      windows.push(w);
+    }
+    const trims = clipTrims(windows, durations);
+    const expected = keptSeconds(trims);
+    log(`[ad ${this.id}] speech ${JSON.stringify(windows)} trims ${JSON.stringify(trims)} expected ${expected} s`);
+    this.step = "Joining the clips into one video";
+    const r = await this.patient(d.worker(a), "flow_assemble", { project: this.project, clips, trims, loudness: -14, output_name: "final" });
     const out = r.output as string | undefined;
     if (!out || !existsSync(out)) throw new Error("Joining the clips did not produce a video");
     const final = join(this.dir, "final.mp4");
     copyFileSync(out, final);
     this.step = "Checking the finished video";
     const p = await d.probe(final);
-    const len = this.req.length;
     if (!p.audio) throw new Stop(`The finished video has no sound, so it was not marked done. The clips are saved in ${this.dir}.`, a);
-    if (!(Math.abs(p.duration - len) <= 1))
-      throw new Stop(`The finished video is ${Number.isFinite(p.duration) ? p.duration.toFixed(1) : "an unknown number of"} seconds long instead of ${len}. The clips are saved in ${this.dir}.`, a);
+    if (!(Math.abs(p.duration - expected) <= 0.5))
+      throw new Stop(
+        `The finished video is ${Number.isFinite(p.duration) ? p.duration.toFixed(1) : "an unknown number of"} seconds long instead of about ${expected.toFixed(1)}. The clips are saved in ${this.dir}.`,
+        a,
+      );
     this.where = { account: null, clip: null };
     this.final = final;
-    this.set("done", `Your ad is ready. It is saved in Videos > UGC Ads > ${this.id}.`);
+    this.seconds = Math.round(p.duration * 10) / 10;
+    this.set("done", `Your ${this.seconds}-second ad is ready. It is saved in Videos > UGC Ads > ${this.id}.`);
     d.open(final);
   }
 }
@@ -533,6 +557,17 @@ async function probe(file: string): Promise<{ audio: boolean; duration: number }
   );
   const data = JSON.parse(stdout) as { streams?: { codec_type?: string }[]; format?: { duration?: string } };
   return { audio: Boolean(data.streams?.some((s) => s.codec_type === "audio")), duration: Number(data.format?.duration) };
+}
+
+// "-inf" is digital silence.
+export async function levels(file: string): Promise<number[]> {
+  const af = "aresample=16000,asetnsamples=n=800,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level";
+  const { stderr } = await promisify(execFile)(FFMPEG, ["-hide_banner", "-i", file, "-af", af, "-f", "null", "-"], { windowsHide: true, maxBuffer: 16 * 1024 * 1024 }).catch(
+    (e: NodeJS.ErrnoException & { stderr?: string }) => {
+      throw new Error(e.code === "ENOENT" ? `FFmpeg is not installed (${FFMPEG_HINT}), so the clips could not be joined` : `ffmpeg could not read a clip's sound: ${tail(e.stderr ?? errText(e), 300)}`);
+    },
+  );
+  return [...stderr.matchAll(/lavfi\.astats\.Overall\.RMS_level=(\S+)/g)].map((m) => (Number.isFinite(Number(m[1])) ? Number(m[1]) : -120));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -824,7 +859,7 @@ async function main() {
   mkdirSync(UPLOADS, { recursive: true });
   loadAccounts();
   const workers: Record<AccountNo, McpWorker> = { 1: new McpWorker(1), 2: new McpWorker(2) };
-  const deps: Deps = { worker: (n) => workers[n], agy: runAgy, probe, open: (f) => openUrl(f), signedOut: markSignedOut };
+  const deps: Deps = { worker: (n) => workers[n], agy: runAgy, probe, levels, open: (f) => openUrl(f), signedOut: markSignedOut };
   const server = startServer(deps, workers);
   const address = `http://127.0.0.1:${PORT}`;
   const browser = process.env.UGC_NO_BROWSER !== "1";

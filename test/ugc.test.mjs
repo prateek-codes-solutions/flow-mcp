@@ -12,7 +12,15 @@ process.env.UGC_ADS_DIR = join(scratch, "ads");
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
 const plan = await import("../dist/ugc-plan.js");
-const { clipPlan, clipCost, chooseAccounts, wordLimit, countWords, tooLong, agyPrompt, scriptSchema, parseAgyOutput, flowPrompt } = plan;
+const { clipPlan, clipCost, chooseAccounts, wordLimit, countWords, tooLong, agyPrompt, scriptSchema, parseAgyOutput, flowPrompt, speechWindow, clipTrims, keptSeconds } = plan;
+
+// 50 ms RMS levels: room tone at `floor` dB, speech at -18 dB from `start` to `end` seconds, with optional quiet dips.
+const levels = (seconds, start, end, { floor = -38, dips = [] } = {}) =>
+  Array.from({ length: Math.round(seconds / 0.05) }, (_, i) => {
+    const t = i * 0.05 + 0.001;
+    if (t < start || t >= end) return floor;
+    return dips.some(([a, b]) => t >= a && t < b) ? -30 : -18;
+  });
 const { Ad } = await import("../dist/ugc.js");
 
 const script = (n) => ({
@@ -112,6 +120,17 @@ describe("agy prompt and schema", () => {
     assert.ok(p.includes("C:\\a\\product.jpg") && p.includes("C:\\a\\model.png"));
     assert.match(p, /never more than 27 words for clip 1, 16 words for clip 2, 27 words for clip 3, 16 words for clip 4/);
     assert.match(p, /Invent no health/);
+    assert.match(p, /scroll-stopping hook/);
+    assert.match(p, /Never open with "Guys", "Hello everyone", "Kya aap\.\.\.", "Agar aapko \.\.\. chahiye", or the product name/);
+    assert.match(p, /voice note, not an advert/);
+    assert.match(p, /Never "order karna", "wait mat karna", "link pe click karo"/);
+    assert.match(p, /draft three different hooks/);
+    assert.match(p, /Bland: .*serum/);
+    assert.match(p, /Catchy: .*protein bar|Catchy: .*bar rehta/);
+    assert.match(p, /Clip 2: .*how I discovered the product/);
+    assert.match(p, /Clip 4: .*call to action/);
+    assert.match(agyPrompt(input, 16), /Clip 1: .*hook, my problem, and what changed/);
+    assert.match(p, /ad of about 32 seconds/);
     assert.ok(!agyPrompt(input, 16).includes("Clip 3"));
     assert.match(agyPrompt(input, 16, "SHORTER PLEASE"), /SHORTER PLEASE/);
   });
@@ -120,6 +139,48 @@ describe("agy prompt and schema", () => {
     assert.equal(s.properties.clips.minItems, 4);
     assert.equal(s.properties.clips.maxItems, 4);
     assert.ok(s.required.includes("label_text"));
+  });
+});
+
+describe("speechWindow", () => {
+  test("finds the line inside a real-shaped clip: head and tail room tone, a breath in the middle", () => {
+    // Clip 1 of the 2026-12-23 ad: speech 0.45-8.7 s of 10 s, a 0.3 s breath at 4 s that must not end the window.
+    assert.deepEqual(speechWindow(levels(10, 0.45, 8.7, { dips: [[4, 4.3]] })), { start: 0.45, end: 8.7 });
+  });
+  test("a single loud window (a click) is not speech", () => {
+    const l = levels(6, 1, 5);
+    l[2] = -10;
+    l[115] = -10;
+    assert.deepEqual(speechWindow(l), { start: 1, end: 5 });
+  });
+  test("the threshold follows a noisy room's floor, but never below -34 dB", () => {
+    const noisy = levels(6, 1, 5, { floor: -26 });
+    assert.deepEqual(speechWindow(noisy), { start: 1, end: 5 });
+    assert.equal(speechWindow(levels(6, 1, 5, { floor: -120 })).start, 1);
+    assert.equal(speechWindow(levels(6, 1, 5, { floor: -120 }).map((v) => (v === -18 ? -36 : v))), null);
+  });
+  test("null for silence, for under 1 s of speech, and for nothing", () => {
+    assert.equal(speechWindow(levels(6, 0, 0)), null);
+    assert.equal(speechWindow(levels(6, 2, 2.9)), null);
+    assert.equal(speechWindow([]), null);
+  });
+});
+
+describe("clipTrims", () => {
+  test("the two real clips: tight jump cut, a little more air at the very end, punch-in on clip 2", () => {
+    const t = clipTrims([{ start: 0.45, end: 8.7 }, { start: 0.45, end: 5.2 }], [10.027, 6.037]);
+    assert.deepEqual(t, [
+      { from: 0.37, to: 8.95, fade_in: 0.03, fade_out: 0.06 },
+      { from: 0.33, to: 5.8, fade_in: 0.03, fade_out: 0.06, crop: { w: 0.9 } },
+    ]);
+    assert.equal(keptSeconds(t), 14.05);
+  });
+  test("clamped to the clip, no fade on an untouched edge, a clip without speech kept whole", () => {
+    const t = clipTrims([{ start: 0.05, end: 9.9 }, null, { start: 1, end: 9 }, { start: 0.5, end: 5.9 }], [10, 6, 10, 6]);
+    assert.deepEqual(t[0], { from: 0, to: 10 });
+    assert.deepEqual(t[1], { from: 0, to: 6, crop: { w: 0.9 } });
+    assert.deepEqual(t[2], { from: 0.88, to: 9.25, fade_in: 0.03, fade_out: 0.06 });
+    assert.deepEqual(t[3], { from: 0.38, to: 6, fade_in: 0.03, crop: { w: 0.9 } });
   });
 });
 
@@ -171,7 +232,9 @@ describe("pipeline with fake workers", () => {
   writeFileSync(photo, "x");
 
   // failAt: the clip number whose job fails. Every call is recorded as [account, tool].
-  function fakes({ credits = { 1: 500, 2: 500 }, failAt = 0, length = 32 } = {}) {
+  // Odd clips are 10 s with speech 0.5-8.5 s, even clips 6 s with speech 0.45-5 s. Kept: 16 s ad 13.6 s, 32 s reel 26.89 s.
+  const kept = { 16: 13.6, 32: 26.89 };
+  function fakes({ credits = { 1: 500, 2: 500 }, failAt = 0, length = 32, finalSeconds = kept[length] } = {}) {
     const calls = [];
     let job = 0;
     const worker = (n) => ({
@@ -202,7 +265,11 @@ describe("pipeline with fake workers", () => {
     const deps = {
       worker: (n) => workers[n],
       agy: async () => ({ code: 0, stdout: JSON.stringify({ conversation_id: "x", status: "SUCCESS", response: "", structured_output: script(length === 32 ? 4 : 2), usage: {} }), stderr: "" }),
-      probe: async () => ({ audio: true, duration: length }),
+      probe: async (f) => {
+        const n = Number(f.match(/scene-(\d+)\.mp4$/)?.[1]);
+        return { audio: true, duration: n ? (n % 2 ? 10 : 6) : finalSeconds };
+      },
+      levels: async (f) => (Number(f.match(/scene-(\d+)\.mp4$/)[1]) % 2 ? levels(10, 0.5, 8.5) : levels(6, 0.45, 5)),
       open: (f) => opened.push(f),
       signedOut: () => {},
     };
@@ -228,12 +295,21 @@ describe("pipeline with fake workers", () => {
     assert.deepEqual(gens.map((c) => c[2].scenes[0].duration), [10, 6, 10, 6]);
     assert.deepEqual(gens.map((c) => c[2].scenes[0].max_credits), [30, 18, 30, 18]);
     assert.ok(gens.every((c) => c[2].scenes[0].retries === 0 && c[2].scenes[0].model === "Omni 1.2 Flash"));
-    assert.equal(calls.filter((c) => c[1] === "flow_assemble")[0][0], 1);
+    const assembleCall = calls.find((c) => c[1] === "flow_assemble");
+    assert.equal(assembleCall[0], 1);
+    assert.deepEqual(assembleCall[2].trims, [
+      { from: 0.42, to: 8.75, fade_in: 0.03, fade_out: 0.06 },
+      { from: 0.33, to: 5.25, fade_in: 0.03, fade_out: 0.06, crop: { w: 0.9 } },
+      { from: 0.38, to: 8.75, fade_in: 0.03, fade_out: 0.06 },
+      { from: 0.33, to: 5.6, fade_in: 0.03, fade_out: 0.06, crop: { w: 0.9 } },
+    ]);
     const v = ad.view("t");
     assert.equal(v.quote.total, 96);
     assert.deepEqual(v.clips.map((c) => c.status), ["done", "done", "done", "done"]);
     assert.equal(v.script.lines.length, 4);
     assert.match(v.final.url, /^\/media\?path=.*final\.mp4&token=t$/);
+    assert.equal(v.final.seconds, 26.9);
+    assert.match(ad.step, /Your 26\.9-second ad is ready/);
     assert.equal(opened.length, 1);
   });
 
@@ -283,5 +359,15 @@ describe("pipeline with fake workers", () => {
     assert.equal(ad.phase, "stopped");
     assert.match(ad.error.message, /charged 99 credits for this clip instead of the planned 30/);
     assert.equal(ad.error.clip, 1);
+  });
+
+  test("the finished length is checked against the kept seconds, within half a second", async () => {
+    for (const [finalSeconds, phase] of [[13.6, "done"], [14.05, "done"], [13.1, "done"], [14.2, "stopped"], [16, "stopped"]]) {
+      const { deps } = fakes({ length: 16, finalSeconds });
+      const ad = new Ad(request(16), `test-len-${finalSeconds}`);
+      await runTo(ad, deps);
+      assert.equal(ad.phase, phase, `${finalSeconds} s`);
+      if (phase === "stopped") assert.match(ad.error.message, /seconds long instead of about 13\.6/);
+    }
   });
 });

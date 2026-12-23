@@ -144,12 +144,17 @@ export function tooLong(script: Script): LongLine[] {
 const LANGUAGE_NOTE: Record<Language, string> = {
   Hinglish: "Hinglish: Hindi written in Roman (English) letters, mixed naturally with everyday English words, the way young people in India talk",
   Hindi: "Hindi, written in Roman (English) letters, not Devanagari, because the video model reads Roman letters more reliably",
-  English: "English, natural and conversational",
+  English: "casual, conversational English",
 };
 
 const ROLES: Record<Length, string[]> = {
-  16: ["hook plus the main benefit", "call to action"],
-  32: ["hook plus the problem the product solves", "introduce the product by name", "the benefits", "call to action"],
+  16: ["hook, my problem, and what changed once I started using the product (name it here, naturally)", "the payoff, then my personal recommendation as the call to action"],
+  32: [
+    "hook and my problem",
+    "how I discovered the product (name it here, naturally)",
+    "what changed for me: the benefits from the description, told as moments I lived",
+    "the payoff, then my personal recommendation as the call to action",
+  ],
 };
 
 export function agyPrompt(input: AdInput, length: Length, retryNote?: string): string {
@@ -162,7 +167,7 @@ export function agyPrompt(input: AdInput, length: Length, retryNote?: string): s
     `Open these two images with your file viewing tool: ${input.productPhoto} and ${input.modelPhoto}`,
     "The first image is the product. The second image is the person who will speak in the ad.",
     "",
-    `You are writing the script for a ${length}-second vertical UGC (user-generated content) video ad, made of ${plan.length} clips that play one after another. Each clip is generated separately by an AI video model, so every description must be precise and complete.`,
+    `You are writing the script for a vertical UGC (user-generated content) video ad of about ${length} seconds, made of ${plan.length} clips that play one after another. Each clip is generated separately by an AI video model, so every description must be precise and complete.`,
     "",
     `Product name: ${input.productName}`,
     `Product description (from the seller): ${input.productDescription}`,
@@ -177,6 +182,16 @@ export function agyPrompt(input: AdInput, length: Length, retryNote?: string): s
     "- Use only benefits and claims that are written in the product description or the speech notes above. Invent no health or medical claims, no prices, no discounts or offers, no links, no phone numbers.",
     `- Write every spoken line in ${LANGUAGE_NOTE[input.language]}. No emojis, no hashtags, no stage directions inside the line.`,
     "- The lines must flow as one continuous ad, as if the same person keeps talking across the cuts.",
+    '- Clip 1 opens with a scroll-stopping hook in its first 2 seconds, in the first person: a specific, relatable everyday moment of the problem (lying awake at 2 am scrolling, dragging through the 4 pm slump, snapping at people when stressed), a surprising confession, or a bold "I didn\'t believe this either" line. Never open with "Guys", "Hello everyone", "Kya aap...", "Agar aapko ... chahiye", or the product name.',
+    "- Sound like a real friend sending a voice note, not an advert: first person (main, mujhe in Hinglish and Hindi), short punchy sentences of 3 to 8 words, contractions and natural fillers used sparingly (yaar, honestly, sach bataun), one emotion per clip, concrete details instead of adjectives.",
+    "- Follow each clip's role above as one story. Every clip ends on a complete sentence; clip 1 ends on a line that makes you want to hear the next one.",
+    '- The call to action is a friend\'s nudge ("Trust me, ek baar try karke dekho", "Main toh ab iske bina nahi sota"). Never "order karna", "wait mat karna", "link pe click karo" or any other sales line.',
+    "- Silently draft three different hooks, pick the most scroll-stopping one, and return only the final script.",
+    "- The tone, in two Hinglish examples for other products (learn the tone, do not copy them):",
+    '  Bland: "Agar aapko glowing skin chahiye, toh yeh serum zaroor try karo, bahut accha hai."',
+    '  Catchy: "Main roz concealer se dark spots chhupati thi. Ab? Bina makeup bahar nikal jaati hoon."',
+    '  Bland: "Yeh protein bar healthy bhi hai aur tasty bhi, aaj hi order karo."',
+    '  Catchy: "Shaam ko chips ka packet khatam, phir guilt. Ab bag mein bas yeh bar rehta hai."',
     "",
     "Rules for the descriptions (written in English):",
     "- Describe the person and the product ONLY from what you see in the two photos. Do not guess anything you cannot see.",
@@ -287,6 +302,67 @@ const bare = (s: string) => s.trim().replace(/[.\s]+$/, "");
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 const SPOKEN: Record<Language, string> = { Hinglish: "Hinglish", Hindi: "Hindi", English: "English" };
+
+export interface SpeechWindow {
+  start: number;
+  end: number;
+}
+
+const r3 = (n: number) => Math.round(n * 1000) / 1000;
+
+// Where the talking is in a clip, from its RMS level (dB) per `step`-second window. Flow's clips carry up to 1.3 s of
+// room tone around the line (owner, 2026-12-23: "at the 9th second the video feels like not speaking"). The threshold
+// adapts to the clip's own floor; two loud windows in a row are needed, so a click is not speech. Pauses inside the
+// line (breaths, dips between words) are never looked at: only the first and last speech are.
+// ponytail: 10th-percentile floor assumes at least ~10% of the clip is room tone; a wall-to-wall talking clip reads a
+// speech level as its floor and could lose quiet first/last words - use a fixed floor then.
+export function speechWindow(levels: number[], step = 0.05): SpeechWindow | null {
+  if (levels.length < 2) return null;
+  const floor = [...levels].sort((a, b) => a - b)[Math.floor(levels.length * 0.1)];
+  const threshold = Math.max(floor + 8, -34);
+  let first = -1;
+  let last = -1;
+  for (let i = 0; i + 1 < levels.length; i++) {
+    if (levels[i] < threshold || levels[i + 1] < threshold) continue;
+    if (first < 0) first = i;
+    last = i + 1;
+  }
+  if (first < 0) return null;
+  const start = first * step;
+  const end = (last + 1) * step;
+  return end - start >= 1 ? { start: r3(start), end: r3(end) } : null;
+}
+
+export interface ClipTrim {
+  from: number;
+  to: number;
+  fade_in?: number;
+  fade_out?: number;
+  crop?: { w: number };
+}
+
+// flow_assemble trims that cut each clip tight around its speech: a normal UGC jump cut from the last word of one clip
+// to the first word of the next. A little air is kept on each side, more at the very end so the ad does not stop dead.
+// A clip with no clear speech window is kept whole. Every second clip punches in slightly, so the cut reads as an
+// intentional jump cut and not a glitch. 0.9, not a subtler 0.92: 0.92 of 360x640 or 720x1280 is not a whole even size, so
+// flow_assemble scaled the clip back 1-2 px narrow and padded a black line down its right edge; 0.9 is exact at both.
+export function clipTrims(windows: (SpeechWindow | null)[], durations: number[]): ClipTrim[] {
+  const last = windows.length - 1;
+  return windows.map((w, i) => {
+    const d = durations[i];
+    const from = w ? r3(Math.max(0, w.start - (i === 0 ? 0.08 : 0.12))) : 0;
+    const to = w ? r3(Math.min(d, w.end + (i === last ? 0.6 : 0.25))) : d;
+    return {
+      from,
+      to,
+      ...(from > 0.01 ? { fade_in: 0.03 } : {}),
+      ...(to < d - 0.01 ? { fade_out: 0.06 } : {}),
+      ...(i % 2 === 1 ? { crop: { w: 0.9 } } : {}),
+    };
+  });
+}
+
+export const keptSeconds = (trims: ClipTrim[]): number => r3(trims.reduce((s, t) => s + t.to - t.from, 0));
 
 // The first block is byte-identical in every clip of an ad, so the clips match; only the camera and the line differ.
 export function flowPrompt(script: Script, productName: string, clipIndex: number, seconds: number, language: Language): string {

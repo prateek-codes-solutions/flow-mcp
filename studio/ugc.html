@@ -189,7 +189,7 @@ tfoot td{font-weight:700;border-bottom:0}
       <textarea id="productDescription" data-field="productDescription" required placeholder="What is it, who is it for, its benefits. Only what you write here will be claimed in the ad."></textarea>
 
       <label class="lbl" for="speech">What should the model say, and how?</label>
-      <textarea id="speech" data-field="speech" required placeholder="e.g. Talk like a friend recommending it. Mention stress relief and better sleep. End with: order now."></textarea>
+      <textarea id="speech" data-field="speech" required placeholder="e.g. Talk like a friend recommending it. Mention stress relief and better sleep."></textarea>
 
       <div class="row2">
         <div>
@@ -364,6 +364,7 @@ function renderForm() {
 // ---------- job ----------
 const ACC = (n) => (n ? "Account " + n : "");
 const sec = (s) => s + " seconds";
+const adLength = (j) => (j.final && j.final.seconds ? j.final.seconds.toFixed(1) + "-second " : "");
 
 function since(j) {
   if (!j.startedAt) return "";
@@ -425,7 +426,7 @@ function jobHtml(j) {
         `<p class="calm">A Chrome window will open and work by itself - please don't close it or click in it. This takes a few minutes per clip.</p>` +
         progressList(j) + `<p class="since" style="margin-top:12px">${since(j)}</p>`;
     case "done":
-      return h("Your ad is ready ✓") +
+      return h(`Your ${adLength(j)}ad is ready ✓`) +
         `<div class="done"><div class="frame"><video controls playsinline preload="metadata" src="${esc(j.final && j.final.url)}" aria-label="Your finished ad"></video></div>` +
         `<div><p class="big-ok">It's saved on your computer.</p><p class="since">${since(j)}</p>` +
         '<div class="btns"><button type="button" class="btn primary" data-act="open-video">Open video</button><button type="button" class="btn" data-act="open-folder">Open folder</button><button type="button" class="btn" data-act="reset">Make another ad</button></div>' +
@@ -443,7 +444,7 @@ function jobHtml(j) {
 
 function liveText(j) {
   if (!j) return "";
-  if (j.phase === "done") return "Your ad is ready.";
+  if (j.phase === "done") return `Your ${adLength(j)}ad is ready.`;
   if (j.phase === "confirm") return "Your script is ready. Please check it and press Go.";
   if (j.phase === "stopped") return "The ad was stopped. " + ((j.error && j.error.message) || "");
   if (j.phase === "cancelled") return "Cancelled. No credits were spent.";
