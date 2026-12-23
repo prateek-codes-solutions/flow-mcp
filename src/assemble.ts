@@ -40,6 +40,20 @@ export interface AssembleOptions {
   // Hold the last frame this long at the end, fading to black over its last `fade` seconds.
   end_hold?: { seconds: number; fade?: number };
   size?: string;
+  // A dissolve (or white flash) of this many seconds at every join instead of a hard cut; each join shortens the film by it.
+  transition?: { type: "dissolve" | "flash"; seconds: number };
+}
+
+// Where each xfade starts (seconds into the joined film so far) and how long the film ends up: every join overlaps the
+// end of what came before with the start of the next clip by `seconds`.
+export function transitionOffsets(durations: number[], seconds: number): { offsets: number[]; length: number } {
+  const offsets: number[] = [];
+  let length = durations[0] ?? 0;
+  for (const d of durations.slice(1)) {
+    offsets.push(length - seconds);
+    length += d - seconds;
+  }
+  return { offsets, length };
 }
 
 interface ClipInfo {
@@ -414,11 +428,20 @@ export async function assemble(o: AssembleOptions): Promise<{ output: string; cl
     windows.push({ from: 0, to: seconds, trimmed: false, crop: "", cw: 1, ch: 1, volume: 1, fadeIn: 0, fadeOut: 0, soften: 0, saturation: 1 });
     infos.push({ width: w, height: h, duration: seconds, hasAudio: true });
   }
+  const tr = o.transition && clips.length > 1 ? { ...o.transition, seconds: Math.min(1, Math.max(0.05, o.transition.seconds)) } : undefined;
+  if (tr) {
+    // A clip inside the film is overlapped at both ends, so it must outlast both transitions.
+    infos.forEach((info, i) => {
+      const need = tr.seconds * ((i > 0 ? 1 : 0) + (i < infos.length - 1 ? 1 : 0));
+      if (info.duration <= need) throw new Error(`Clip ${i + 1} keeps only ${info.duration.toFixed(2)} s, too short for a ${tr.seconds} s transition at each of its joins. Keep more of it or use a shorter transition.`);
+    });
+  }
+  const joinsCut = tr ? tr.seconds * (clips.length - 1) : 0;
   // A narration longer than the footage would be cut off, so the last frame is held until the voice finishes.
   let hold = 0;
   if (o.hold_last_frame !== false && o.voiceover) {
     const { stdout } = await run(FFPROBE, ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", o.voiceover]);
-    hold = Math.max(0, Number(stdout.trim()) + 0.6 - infos.reduce((sum, i) => sum + i.duration, 0));
+    hold = Math.max(0, Number(stdout.trim()) + 0.6 - infos.reduce((sum, i) => sum + i.duration, 0) + joinsCut);
   }
   if (o.end_hold) hold = Math.max(hold, o.end_hold.seconds);
   // Size the film to the biggest clip so a 720p opener cannot pull a 1080p clip down with it, or to `size` when given
@@ -489,6 +512,28 @@ export async function assemble(o: AssembleOptions): Promise<{ output: string; cl
     }
     input++;
   });
+  // Hard cuts: one concat. Transitions: each clip brought to the same format and timebase, then xfade (picture) and
+  // acrossfade (sound) at the same offsets, so they stay in sync. xfade left alone came out yuv444p, which Windows
+  // Media Player refused to open, hence the format at the end.
+  const joinClips = (v: string): string[] => {
+    if (!tr) return [`${infos.map((_, i) => `${vOut[i]}${aOut[i]}`).join("")}concat=n=${clips.length}:v=1:a=1${v}[clipaudio]`];
+    const { offsets } = transitionOffsets(infos.map((x) => x.duration), tr.seconds);
+    const kind = tr.type === "flash" ? "fadewhite" : "fade";
+    const d = tr.seconds.toFixed(3);
+    // A clip's picture is whole frames, so it can end a hair before its sound; two cloned frames keep xfade fed to the
+    // end of the overlap (xfade drops the rest).
+    const f = infos.map((_, i) => `${vOut[i]}format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS${i < infos.length - 1 ? ",tpad=stop_mode=clone:stop_duration=0.1" : ""}[xv${i}]`);
+    let pv = "[xv0]", pa = aOut[0];
+    offsets.forEach((off, k) => {
+      const i = k + 1, last = i === infos.length - 1;
+      f.push(
+        `${pv}[xv${i}]xfade=transition=${kind}:duration=${d}:offset=${off.toFixed(3)}${last ? `,format=yuv420p${v}` : `[xj${i}]`}`,
+        `${pa}${aOut[i]}acrossfade=d=${d}${last ? "[clipaudio]" : `[xa${i}]`}`,
+      );
+      pv = `[xj${i}]`; pa = `[xa${i}]`;
+    });
+    return f;
+  };
   let watermarkNote: string | undefined;
   let markDir = "";
   let markBox: { cx: number; cy: number; r: number } | null = null;
@@ -503,20 +548,20 @@ export async function assemble(o: AssembleOptions): Promise<{ output: string; cl
     });
     markBox = await watermarkMask(samples, width, height, mask, o.watermark_margin ?? 0);
     if (markBox) {
-      filters.push(`${infos.map((_, i) => `${vOut[i]}${aOut[i]}`).join("")}concat=n=${clips.length}:v=1:a=1[vraw][clipaudio]`);
+      filters.push(...joinClips("[vraw]"));
       filters.push(`[vraw]removelogo=filename=${mask.replace(/[\\:']/g, "\\$&")}[v]`);
       watermarkNote = "watermark painted out";
     } else {
-      filters.push(`${infos.map((_, i) => `${vOut[i]}${aOut[i]}`).join("")}concat=n=${clips.length}:v=1:a=1[v][clipaudio]`);
+      filters.push(...joinClips("[v]"));
       watermarkNote = "no corner watermark found; nothing painted out";
     }
   } else {
-    filters.push(`${infos.map((_, i) => `${vOut[i]}${aOut[i]}`).join("")}concat=n=${clips.length}:v=1:a=1[v][clipaudio]`);
+    filters.push(...joinClips("[v]"));
   }
 
   let picture = "[v]";
   if (o.end_hold?.fade) {
-    const total = infos.reduce((sum, i) => sum + i.duration, 0) + hold;
+    const total = infos.reduce((sum, i) => sum + i.duration, 0) - joinsCut + hold;
     filters.push(`[v]fade=t=out:st=${(total - o.end_hold.fade).toFixed(3)}:d=${o.end_hold.fade.toFixed(3)}[vfade]`);
     picture = "[vfade]";
   }
@@ -549,7 +594,7 @@ export async function assemble(o: AssembleOptions): Promise<{ output: string; cl
     "-filter_complex", filters.join(";"),
     "-map", picture, "-map", "[a]",
     "-c:v", "libx264", "-crf", "18", "-preset", "medium", "-pix_fmt", "yuv420p",
-    "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+    "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart",
     output,
   );
   try {
@@ -599,14 +644,14 @@ export async function assemble(o: AssembleOptions): Promise<{ output: string; cl
       await run(FFMPEG, [
         "-y", "-i", output, "-c:v", "copy",
         "-af", `volume=${(target - lufs).toFixed(2)}dB,alimiter=limit=0.84:level=false:attack=2:release=50`,
-        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", fixed,
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", fixed,
       ], { maxBuffer: 32 * 1024 * 1024 });
       renameSync(fixed, output);
       lufs = await integratedLoudness(output);
     }
   }
   return {
-    output, clips, duration: infos.reduce((sum, i) => sum + i.duration, 0) + hold, held_last_frame: Number(hold.toFixed(2)),
+    output, clips, duration: infos.reduce((sum, i) => sum + i.duration, 0) - joinsCut + hold, held_last_frame: Number(hold.toFixed(2)),
     ...(lufs !== undefined ? { loudness: Number(lufs.toFixed(1)) } : {}),
     ...(watermarkNote ? { watermark: watermarkNote } : {}),
   };

@@ -246,6 +246,10 @@ export const shapes = {
       .boolean()
       .optional()
       .describe("Paint out the sparkle mark Google's video models put in the bottom-right corner, found automatically and filled from the pixels around it (no crop). The invisible SynthID mark stays, and platforms still expect an AI-content label."),
+    transition: z
+      .object({ type: z.enum(["dissolve", "flash"]), seconds: z.number().min(0.05).max(1) })
+      .optional()
+      .describe("A soft dissolve (or a white flash) of this many seconds at every join instead of a hard cut, picture and sound together; each join shortens the film by `seconds`."),
     watermark_margin: z.number().min(0).max(40).optional().describe("With remove_watermark: grow the mask by this many pixels and make it a diamond. Use about 10 after a long Extend chain, where the mark has been redrawn thicker. Look at the corner afterwards."),
   },
   transcribe: {

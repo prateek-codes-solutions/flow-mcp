@@ -1,0 +1,529 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UGC Ad Maker</title>
+<style>
+[hidden]{display:none!important}
+:root{
+  --bg:#f6f0e6; --card:#fffdf9; --ink:#211b15; --dim:#6a5d4f; --line:#e4d8c6; --soft:#f1e8da;
+  --accent:#c4451a; --accent2:#ff5a1f; --go:#2c7a4b; --goBg:#e5f3e9; --warn:#8a5a00; --warnBg:#fff3d6; --bad:#b42318; --badBg:#fdecea;
+  --font:"Segoe UI",system-ui,-apple-system,Roboto,"Helvetica Neue",Arial,sans-serif;
+  --r:16px;
+}
+*{box-sizing:border-box;margin:0}
+html{background:var(--bg);color:var(--ink);font:400 18px/1.5 var(--font);-webkit-text-size-adjust:100%}
+body{min-height:100vh;padding:0 20px 64px}
+.stripe{height:8px;margin:0 -20px;background:repeating-linear-gradient(-55deg,var(--ink) 0 18px,var(--bg) 18px 36px)}
+.wrap{max-width:900px;margin:0 auto}
+header{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 16px;padding:22px 0 8px}
+h1{font-size:34px;font-weight:800;letter-spacing:-.01em;line-height:1.1}
+h1 span{color:var(--accent)}
+header p{color:var(--dim);font-size:18px}
+.banner{margin:12px 0;padding:14px 18px;border-radius:var(--r);background:var(--badBg);border:2px solid var(--bad);color:var(--bad);font-weight:600;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:24px;margin-top:20px;box-shadow:0 1px 2px rgba(60,40,20,.05),0 8px 24px rgba(60,40,20,.05)}
+.steplabel{font-size:14px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--accent)}
+h2{font-size:26px;font-weight:700;line-height:1.2;margin:2px 0 14px}
+h2:focus{outline:none}
+.lede{color:var(--dim);margin:-6px 0 16px}
+/* big choice cards (length) */
+.choices{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
+.choice{position:relative;display:block;cursor:pointer}
+.choice input{position:absolute;opacity:0;width:1px;height:1px}
+.choice .box{display:block;height:100%;padding:18px 20px 18px 56px;border:2px solid var(--line);border-radius:14px;background:var(--card);transition:border-color .15s,background .15s}
+.choice .box::before{content:"";position:absolute;left:20px;top:22px;width:22px;height:22px;border-radius:50%;border:2px solid var(--dim);background:var(--card)}
+.choice b{display:block;font-size:22px}
+.choice small{display:block;color:var(--dim);font-size:16px;margin-top:2px}
+.choice:hover .box{border-color:var(--dim)}
+.choice input:checked+.box{border-color:var(--accent);background:#fff6ef}
+.choice input:checked+.box::before{border-color:var(--accent);background:radial-gradient(circle,var(--accent) 0 6px,transparent 7px)}
+.choice input:focus-visible+.box{outline:3px solid var(--accent2);outline-offset:3px}
+/* accounts */
+.acct{display:grid;grid-template-columns:1fr auto;gap:8px 16px;align-items:center;padding:16px 0;border-top:1px solid var(--line)}
+.acct:first-of-type{border-top:0;padding-top:4px}
+.acct b{font-size:20px;display:block}
+.who{display:flex;gap:12px;align-items:center}
+.badge{display:inline-flex;align-items:center;gap:6px;font-size:15px;font-weight:600;padding:3px 12px;border-radius:99px;background:var(--soft);color:var(--dim)}
+.badge.ok{background:var(--goBg);color:var(--go)}
+.badge.busy{background:var(--warnBg);color:var(--warn)}
+.acct .note{grid-column:1/-1;font-size:16px;color:var(--dim)}
+.acct .say{grid-column:1/-1;padding:12px 14px;border-radius:12px;background:var(--warnBg);color:#5c3d00;font-size:17px}
+/* form */
+.photos{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
+.lbl{display:block;font-weight:700;font-size:18px;margin:20px 0 6px}
+.photos .lbl{margin-top:0}
+.lbl small{font-weight:400;color:var(--dim);font-size:16px}
+.drop{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:220px;padding:16px;border:2px dashed #cdbda6;border-radius:14px;background:var(--soft);text-align:center;cursor:pointer;color:var(--dim);transition:border-color .15s,background .15s}
+.drop:hover,.drop.over{border-color:var(--accent);background:#fff6ef}
+.drop:focus-within{outline:3px solid var(--accent2);outline-offset:3px}
+.drop b{color:var(--ink);font-size:19px}
+.drop .plus{font-size:40px;line-height:1;color:var(--accent);font-weight:300}
+.drop img{width:100%;height:220px;object-fit:contain;border-radius:10px;background:#fff}
+.drop.has{padding:10px;border-style:solid;cursor:default}
+.drop input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.photoBar{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:6px;min-height:30px;font-size:16px;color:var(--dim)}
+.link{font:inherit;font-weight:600;color:var(--accent);background:none;border:0;padding:4px 2px;text-decoration:underline;text-underline-offset:3px;cursor:pointer;border-radius:6px}
+input[type=text],textarea{width:100%;font:inherit;font-size:18px;color:var(--ink);background:#fff;border:2px solid var(--line);border-radius:12px;padding:12px 14px}
+textarea{min-height:110px;resize:vertical}
+input[type=text]:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(255,90,31,.18)}
+::placeholder{color:#8f8170}
+.seg{display:inline-flex;flex-wrap:wrap;gap:4px;padding:4px;border-radius:14px;background:var(--soft);border:1px solid var(--line);max-width:100%}
+.seg label{position:relative;cursor:pointer}
+.seg input{position:absolute;opacity:0;width:1px;height:1px}
+.seg span{display:block;padding:9px 18px;border-radius:10px;font-weight:600;color:var(--dim);text-align:center}
+.seg span small{display:block;font-weight:400;font-size:14px}
+.seg input:checked+span{background:var(--card);color:var(--ink);box-shadow:0 1px 4px rgba(60,40,20,.15)}
+.seg input:checked+span::before{content:"✓ ";color:var(--accent)}
+.seg input:focus-visible+span{outline:3px solid var(--accent2);outline-offset:1px}
+.row2{display:grid;gap:0 24px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
+.cost{margin-top:20px;padding:14px 16px;border-radius:12px;background:var(--soft);font-size:17px}
+.go{margin-top:22px;display:flex;flex-direction:column;align-items:flex-start;gap:10px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:0 22px;font:inherit;font-size:18px;font-weight:700;color:var(--ink);background:var(--card);border:2px solid var(--line);border-radius:12px;cursor:pointer;text-decoration:none}
+.btn:hover{border-color:var(--dim)}
+.btn:focus-visible,.link:focus-visible{outline:3px solid var(--accent2);outline-offset:3px}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.primary:hover{background:#a8390f;border-color:#a8390f}
+.btn.big{min-height:64px;padding:0 40px;font-size:22px;border-radius:14px;box-shadow:0 8px 24px rgba(196,69,26,.25)}
+.btn:disabled,.btn:disabled:hover{opacity:1;background:#e8dfd2;border-color:#e8dfd2;color:#8a7c6a;box-shadow:none;cursor:not-allowed}
+.missing{color:var(--dim);font-size:17px}
+.err{color:var(--bad);font-weight:600;font-size:17px}
+.err:empty{display:none}
+/* job */
+.spin{display:inline-block;width:22px;height:22px;flex:none;border-radius:50%;border:3px solid #ecd9c7;border-top-color:var(--accent);animation:spin 1s linear infinite;vertical-align:middle}
+.spin.lg{width:44px;height:44px;border-width:4px}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation-duration:3s}}
+.working{display:flex;gap:18px;align-items:center;padding:14px 0;font-size:22px;font-weight:600}
+.since{color:var(--dim);font-size:16px}
+.lines{display:grid;gap:12px;margin:6px 0 22px;padding:0;list-style:none}
+.lines li{padding:16px 18px;border-radius:14px;background:var(--soft);border-left:5px solid var(--accent)}
+.lines .meta{font-size:15px;font-weight:600;color:var(--dim);text-transform:uppercase;letter-spacing:.06em}
+.lines q{display:block;font-size:22px;line-height:1.45;margin-top:4px;quotes:"“" "”"}
+.tablewrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:17px;font-variant-numeric:tabular-nums}
+th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font-size:15px;color:var(--dim);font-weight:600}
+td.n,th.n{text-align:right}
+tfoot td{font-weight:700;border-bottom:0}
+.btns{display:flex;flex-wrap:wrap;gap:12px;margin-top:22px}
+.calm{padding:14px 16px;border-radius:12px;background:var(--warnBg);color:#5c3d00;font-size:17px;margin:4px 0 18px}
+.steps{list-style:none;padding:0;display:grid;gap:8px}
+.steps li{display:flex;align-items:center;gap:14px;padding:14px 16px;border-radius:12px;border:1px solid var(--line);background:var(--card)}
+.steps .ic{width:32px;height:32px;flex:none;display:grid;place-items:center;border-radius:50%;font-weight:700;font-size:16px;background:var(--soft);color:var(--dim)}
+.steps .t{flex:1;min-width:0}
+.steps .t b{display:block;font-size:18px}
+.steps .t small{color:var(--dim);font-size:15px}
+.steps .st{font-weight:600;font-size:16px;color:var(--dim);text-align:right}
+.steps li.now{border-color:var(--accent);background:#fff6ef}
+.steps li.now .st{color:var(--accent)}
+.steps li.ok .ic{background:var(--goBg);color:var(--go)}
+.steps li.ok .st{color:var(--go)}
+.steps li.bad{border-color:var(--bad);background:var(--badBg)}
+.steps li.bad .ic{background:var(--bad);color:#fff}
+.steps li.bad .st{color:var(--bad)}
+.meter{display:block;height:6px;margin-top:8px;border-radius:9px;background:#ecd9c7;overflow:hidden}
+.meter i{display:block;height:100%;background:var(--accent);transition:width .6s}
+.done{display:grid;gap:24px;align-items:start}
+@media(min-width:760px){.done{grid-template-columns:auto 1fr}}
+.frame{width:min(340px,100%);aspect-ratio:9/16;max-height:72vh;border-radius:16px;overflow:hidden;background:#000;margin:0 auto}
+.frame video{display:block;width:100%;height:100%;object-fit:contain}
+.done .btns{flex-direction:column;align-items:stretch;margin-top:12px}
+.stop{padding:18px 20px;border-radius:14px;background:var(--badBg);border:2px solid var(--bad)}
+.stop b{display:block;color:var(--bad);font-size:20px;margin-bottom:4px}
+.where{margin-top:6px;color:var(--ink);font-weight:600}
+.big-ok{font-size:22px;font-weight:600;margin:4px 0 6px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+@media(max-width:560px){
+  body{padding:0 12px 48px} .stripe{margin:0 -12px}
+  .card{padding:18px 16px} h1{font-size:28px} h2{font-size:23px}
+  .acct{grid-template-columns:1fr} .acct .btn{width:100%}
+  .btn.big{width:100%;padding:0 16px}
+  .seg{display:flex} .seg label{flex:1 1 0} .seg span{padding:9px 8px}
+  .lines q{font-size:20px}
+  th,td{padding:8px 6px;font-size:16px;white-space:normal}
+}
+@media(max-width:380px){.steps li{flex-wrap:wrap} .steps .st{flex-basis:100%;text-align:left;padding-left:46px}}
+</style>
+</head>
+<body>
+<div class="stripe" aria-hidden="true"></div>
+<div class="wrap">
+  <header>
+    <h1>UGC <span>Ad Maker</span></h1>
+    <p>Turn a product photo into a short video ad.</p>
+  </header>
+  <div id="banner" class="banner" role="alert" hidden></div>
+  <p id="live" class="sr" aria-live="polite"></p>
+
+  <main id="formView">
+    <section class="card" aria-labelledby="h1s">
+      <div class="steplabel">Step 1</div>
+      <h2 id="h1s">How long should your ad be?</h2>
+      <div class="choices" role="radiogroup" aria-labelledby="h1s">
+        <label class="choice"><input type="radio" name="length" value="16"><span class="box"><b>16-second ad</b><small>Uses 1 Google account</small></span></label>
+        <label class="choice"><input type="radio" name="length" value="32"><span class="box"><b>32-second reel</b><small>Uses 2 Google accounts. The second half is made on Account 2.</small></span></label>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="h2s">
+      <div class="steplabel">Step 2</div>
+      <h2 id="h2s">Sign in to Google</h2>
+      <p class="lede">The video is made in Google Flow, using your Google account. You only need to sign in once.</p>
+      <div class="acct" id="acct1"></div>
+      <div class="acct" id="acct2"></div>
+    </section>
+
+    <section class="card" aria-labelledby="h3s">
+      <div class="steplabel">Step 3</div>
+      <h2 id="h3s">Your ad</h2>
+      <div class="photos">
+        <div data-photo="productPhoto" data-kind="product" data-name="Product photo"></div>
+        <div data-photo="modelPhoto" data-kind="model" data-name="Model photo"></div>
+      </div>
+
+      <label class="lbl" for="productName">Product name</label>
+      <input type="text" id="productName" data-field="productName" autocomplete="off" required>
+
+      <label class="lbl" for="productDescription">Product description</label>
+      <textarea id="productDescription" data-field="productDescription" required placeholder="What is it, who is it for, its benefits. Only what you write here will be claimed in the ad."></textarea>
+
+      <label class="lbl" for="speech">What should the model say, and how?</label>
+      <textarea id="speech" data-field="speech" required placeholder="e.g. Talk like a friend recommending it. Mention stress relief and better sleep."></textarea>
+
+      <div class="row2">
+        <div>
+          <span class="lbl" id="langL">Language</span>
+          <div class="seg" role="radiogroup" aria-labelledby="langL">
+            <label><input type="radio" name="language" value="Hinglish"><span>Hinglish</span></label>
+            <label><input type="radio" name="language" value="Hindi"><span>Hindi</span></label>
+            <label><input type="radio" name="language" value="English"><span>English</span></label>
+          </div>
+        </div>
+        <div>
+          <span class="lbl" id="resL">Quality</span>
+          <div class="seg" role="radiogroup" aria-labelledby="resL">
+            <label><input type="radio" name="resolution" value="720p"><span>720p<small>best</small></span></label>
+            <label><input type="radio" name="resolution" value="360p"><span>360p<small>cheap draft, 1/3 the credits</small></span></label>
+          </div>
+        </div>
+      </div>
+
+      <p class="cost" id="cost"></p>
+
+      <div class="go">
+        <button type="button" class="btn primary big" id="make" aria-describedby="missing makeErr">Make my ad</button>
+        <p class="missing" id="missing"></p>
+        <p class="err" id="makeErr" role="alert"></p>
+      </div>
+    </section>
+  </main>
+
+  <main id="jobView" hidden>
+    <section class="card" id="job"></section>
+  </main>
+</div>
+
+<script>
+const TOKEN = "__UGC_TOKEN__";
+const KEY = "ugc-ad-maker";
+const TYPES = ["image/jpeg", "image/png", "image/webp"];
+const MAX_BYTES = 20 * 1024 * 1024;
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+let form = { length: 16, language: "Hinglish", resolution: "720p", productName: "", productDescription: "", speech: "", productPhoto: null, modelPhoto: null };
+try { Object.assign(form, JSON.parse(localStorage.getItem(KEY)) || {}); } catch {}
+form.length = Number(form.length) === 32 ? 32 : 16;
+const save = () => localStorage.setItem(KEY, JSON.stringify(form));
+
+let state = null;        // last GET /api/state
+let fails = 0;           // network failures in a row
+const asked = {};        // account n -> true after we asked it to sign in
+const uploading = {};    // field -> true while a photo uploads
+let lastJobHtml = "", lastPhase = "", lastLive = "", rendered = false;
+
+// ---------- talking to the app ----------
+function banner(kind) {
+  const b = $("#banner");
+  if (kind === "down") b.innerHTML = "The app has stopped - double-click UGC Ad Maker on your desktop to start it again.";
+  else if (kind === "reload") b.innerHTML = 'This page is out of date. <button class="btn" type="button" onclick="location.reload()">Reload the page</button>';
+  b.hidden = !kind;
+}
+
+async function api(path, body) {
+  const opt = { headers: { "x-ugc-token": TOKEN } };
+  if (body !== undefined) {
+    opt.method = "POST";
+    if (body instanceof Blob) { opt.headers["content-type"] = body.type; opt.body = body; }
+    else { opt.headers["content-type"] = "application/json"; opt.body = JSON.stringify(body); }
+  }
+  let r;
+  try { r = await fetch(path, opt); }
+  catch { if (++fails >= 3) banner("down"); throw new Error("Couldn't reach the app. Please check it is still running."); }
+  fails = 0;
+  if (r.status === 401 || r.status === 403) { banner("reload"); throw new Error("Please reload this page."); }
+  banner(null);
+  let data = {};
+  try { data = await r.json(); } catch {}
+  if (!r.ok) throw new Error(data.error || "Something went wrong. Please try again.");
+  return data;
+}
+
+async function poll() {
+  try { state = await api("/api/state"); render(); } catch {}
+  setTimeout(poll, 1500);
+}
+
+// ---------- form ----------
+const acct = (n) => (state && state.accounts.find((a) => a.n === n)) || null;
+
+function renderAccount(n) {
+  const el = $("#acct" + n), a = acct(n);
+  if (n === 2 && form.length !== 32) { el.hidden = true; return; }
+  el.hidden = false;
+  const locked = n === 2 && !(acct(1) && acct(1).signedIn);
+  let badge = '<span class="badge">Checking…</span>';
+  if (a && a.signedIn) badge = '<span class="badge ok">Signed in ✓</span>';
+  else if (a && a.loggingIn) badge = '<span class="badge busy"><span class="spin" style="width:14px;height:14px;border-width:2px"></span>Signing in…</span>';
+  else if (a) badge = '<span class="badge">Not signed in</span>';
+  if (a && a.signedIn) asked[n] = false;
+  const label = a && a.signedIn ? "Sign in again" : "Sign in to Account " + n;
+  const html =
+    `<div class="who"><div><b>Account ${n}</b>${badge}</div></div>` +
+    `<button type="button" class="btn ${a && a.signedIn ? "" : "primary"}" data-login="${n}" ${!a || locked || a.loggingIn ? "disabled" : ""}>${label}</button>` +
+    (n === 2 ? '<p class="note">Use a DIFFERENT Google account from Account 1.' + (locked ? " Sign in to Account 1 first." : "") + "</p>" : "") +
+    (a && (a.loggingIn || asked[n]) && !a.signedIn ? '<p class="say">A Chrome window has opened. Sign in to your Google account, open Google Flow, and when this shows ✓ you can close that Chrome window.</p>' : "") +
+    (a && a.message ? `<p class="note">${esc(a.message)}</p>` : "") +
+    `<p class="err note" id="loginErr${n}" role="alert">${esc(el.dataset.err || "")}</p>`;
+  if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
+}
+
+function renderPhoto(box) {
+  const field = box.dataset.photo, p = form[field], name = box.dataset.name, id = "file-" + field;
+  const html = `<label class="lbl" for="${id}">${name} <small>(JPG, PNG or WEBP, up to 20 MB)</small></label>` +
+    `<label class="drop ${p ? "has" : ""}">` +
+      `<input type="file" id="${id}" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp">` +
+      (p ? `<img src="${esc(p.url)}" alt="${name}">`
+         : uploading[field] ? '<span class="spin lg"></span><b>Uploading…</b>'
+         : '<span class="plus" aria-hidden="true">+</span><b>Drop a photo here</b><span>or click to choose one</span>') +
+    `</label>` +
+    `<div class="photoBar">${p ? `<span>${uploading[field] ? "Uploading…" : "Photo added ✓"}</span><button type="button" class="link" data-change="${id}">Change</button>` : ""}</div>` +
+    `<p class="err" role="alert">${esc(box.dataset.err || "")}</p>`;
+  if (box.dataset.html === html) return;
+  box.innerHTML = html; box.dataset.html = html;
+  const drop = box.querySelector(".drop"), input = box.querySelector("input");
+  input.onchange = () => input.files[0] && upload(box, input.files[0]);
+  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
+  drop.ondragleave = () => drop.classList.remove("over");
+  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); e.dataTransfer.files[0] && upload(box, e.dataTransfer.files[0]); };
+  const img = box.querySelector("img");
+  if (img) img.onerror = () => { form[field] = null; save(); box.dataset.html = ""; renderForm(); }; // file gone on the app's side
+  if (p) drop.onclick = (e) => e.preventDefault(); // only "Change" replaces a chosen photo
+}
+
+async function upload(box, file) {
+  const field = box.dataset.photo;
+  box.dataset.err = "";
+  if (!TYPES.includes(file.type) && !/\.(jpe?g|png|webp)$/i.test(file.name)) box.dataset.err = "Please choose a JPG, PNG or WEBP photo.";
+  else if (file.size > MAX_BYTES) box.dataset.err = "That photo is too big. Please choose one under 20 MB.";
+  if (box.dataset.err) return renderForm();
+  uploading[field] = true; form[field] = null; renderForm();
+  try {
+    const r = await api("/api/upload?kind=" + box.dataset.kind, file);
+    form[field] = { path: r.path, url: r.url }; save();
+  } catch (e) { box.dataset.err = e.message; }
+  uploading[field] = false; renderForm();
+}
+
+function missing() {
+  const m = [];
+  if (!form.productPhoto) m.push(uploading.productPhoto ? "the product photo to finish uploading" : "a product photo");
+  if (!form.modelPhoto) m.push(uploading.modelPhoto ? "the model photo to finish uploading" : "a model photo");
+  if (!form.productName.trim()) m.push("the product name");
+  if (!form.productDescription.trim()) m.push("the product description");
+  if (!form.speech.trim()) m.push("what the model should say");
+  if (!(acct(1) && acct(1).signedIn)) m.push("sign in to Account 1");
+  if (form.length === 32 && !(acct(2) && acct(2).signedIn)) m.push("sign in to Account 2");
+  return m;
+}
+
+function renderForm() {
+  document.querySelectorAll("input[type=radio]").forEach((r) => { r.checked = String(form[r.name]) === r.value; });
+  renderAccount(1); renderAccount(2);
+  document.querySelectorAll("[data-photo]").forEach(renderPhoto);
+  const per = form.resolution === "720p" ? 48 : 16;
+  $("#cost").innerHTML = form.length === 16
+    ? `This ad uses <b>${per} credits</b> from Account 1.`
+    : `This reel uses <b>${per} credits from each account</b> (${per * 2} in total).`;
+  const m = missing();
+  $("#make").disabled = m.length > 0 || !state;
+  $("#missing").textContent = !state ? "" : m.length ? "Still needed: " + (m.length > 1 ? m.slice(0, -1).join(", ") + " and " + m[m.length - 1] : m[0]) + "." : "Everything is ready.";
+}
+
+// ---------- job ----------
+const ACC = (n) => (n ? "Account " + n : "");
+const sec = (s) => s + " seconds";
+const adLength = (j) => (j.final && j.final.seconds ? j.final.seconds.toFixed(1) + "-second " : "");
+
+function since(j) {
+  if (!j.startedAt) return "";
+  const mins = Math.max(0, Math.round(((j.finishedAt ? new Date(j.finishedAt) : Date.now()) - new Date(j.startedAt)) / 60000));
+  if (isNaN(mins)) return "";
+  return j.finishedAt ? `Made in ${mins || "under 1"} minute${mins === 1 ? "" : "s"}.` : `Time so far: ${mins < 1 ? "under 1 minute" : mins + " minute" + (mins === 1 ? "" : "s")}.`;
+}
+
+function stepRow(cls, icon, title, sub, status, progress) {
+  return `<li class="${cls}"><span class="ic" aria-hidden="true">${icon}</span><span class="t"><b>${title}</b>${sub ? `<small>${sub}</small>` : ""}` +
+    (progress != null ? `<span class="meter" aria-hidden="true"><i style="width:${Math.max(3, Math.min(100, progress))}%"></i></span>` : "") +
+    `</span><span class="st">${status}</span></li>`;
+}
+
+function progressList(j) {
+  const after = ["joining", "done"].includes(j.phase);
+  const rows = [];
+  (j.clips || []).forEach((c, i) => {
+    const prev = j.clips[i - 1];
+    if (prev && prev.account !== c.account) {
+      const st = j.phase === "switching" ? "now" : c.status !== "waiting" || after ? "ok" : "";
+      rows.push(stepRow(st, st === "ok" ? "✓" : st === "now" ? '<span class="spin"></span>' : "⇄", "Switching to " + ACC(c.account), "", st === "ok" ? "Done ✓" : st === "now" ? "Switching…" : "Waiting"));
+    }
+    const sub = sec(c.seconds) + " · on " + ACC(c.account);
+    if (c.status === "done") rows.push(stepRow("ok", "✓", "Clip " + c.clip, sub, "Done ✓"));
+    else if (c.status === "failed") rows.push(stepRow("bad", "✗", "Clip " + c.clip, sub, "Failed ✗"));
+    else if (c.status === "rendering") rows.push(stepRow("now", '<span class="spin"></span>', "Clip " + c.clip, sub, "Making…" + (c.progress != null ? " " + Math.round(c.progress) + "%" : ""), c.progress));
+    else rows.push(stepRow("", c.clip, "Clip " + c.clip, sub, "Waiting"));
+  });
+  const js = j.phase === "joining" ? "now" : j.phase === "done" ? "ok" : "";
+  rows.push(stepRow(js, js === "ok" ? "✓" : js === "now" ? '<span class="spin"></span>' : "⧉", "Joining the clips", "Putting your ad together", js === "ok" ? "Done ✓" : js === "now" ? "Joining…" : "Waiting"));
+  return `<ol class="steps">${rows.join("")}</ol>`;
+}
+
+function jobHtml(j) {
+  const h = (t) => `<h2 tabindex="-1">${t}</h2>`;
+  const startOver = '<div class="btns"><button type="button" class="btn primary" data-act="reset">Start over</button></div><p class="err" id="actErr" role="alert"></p>';
+  switch (j.phase) {
+    case "checking":
+    case "writing":
+      return h("Getting ready") + `<div class="working"><span class="spin lg"></span><span>${esc(j.step)}</span></div><p class="since">${since(j)}</p>`;
+    case "confirm": {
+      const s = (j.script && j.script.lines) || [], q = j.quote || { rows: [], total: 0 };
+      const per = q.perAccount ? Object.entries(q.perAccount).map(([a, c]) => `${ACC(a)}: ${c}`).join(" · ") : "";
+      return h("Here's your script") +
+        '<p class="lede">Read it through. Nothing is spent until you press Go.</p>' +
+        `<ol class="lines">${s.map((l) => `<li><span class="meta">Clip ${l.clip} · ${sec(l.seconds)} · ${ACC(l.account)}</span><q>${esc(l.text)}</q></li>`).join("")}</ol>` +
+        '<h3 style="font-size:20px;margin-bottom:6px">What it will cost</h3>' +
+        '<div class="tablewrap"><table><thead><tr><th scope="col">Clip</th><th scope="col">Length</th><th scope="col">Account</th><th scope="col" class="n">Credits</th><th scope="col" class="n">Credits left after</th></tr></thead><tbody>' +
+        q.rows.map((r) => `<tr><td>Clip&nbsp;${r.clip}</td><td>${r.seconds}&nbsp;sec</td><td>Account&nbsp;${r.account}</td><td class="n">${r.credits}</td><td class="n">${r.creditsLeftAfter ?? "–"}</td></tr>`).join("") +
+        `</tbody><tfoot><tr><td colspan="3">Total${per && Object.keys(q.perAccount).length > 1 ? ` <span style="font-weight:400;color:var(--dim)">(${per})</span>` : ""}</td><td class="n">${q.total}</td><td></td></tr></tfoot></table></div>` +
+        '<div class="btns"><button type="button" class="btn primary big" data-act="go">Go - make the video</button><button type="button" class="btn" data-act="cancel">Cancel</button></div><p class="err" id="actErr" role="alert"></p>';
+    }
+    case "clip":
+    case "switching":
+    case "joining":
+      return h("Making your ad") +
+        `<div class="working" style="font-size:19px;padding-top:0"><span class="spin"></span><span>${esc(j.step)}</span></div>` +
+        `<p class="calm">A Chrome window will open and work by itself - please don't close it or click in it. This takes a few minutes per clip.</p>` +
+        progressList(j) + `<p class="since" style="margin-top:12px">${since(j)}</p>`;
+    case "done":
+      return h(`Your ${adLength(j)}ad is ready ✓`) +
+        `<div class="done"><div class="frame"><video controls playsinline preload="metadata" src="${esc(j.final && j.final.url)}" aria-label="Your finished ad"></video></div>` +
+        `<div><p class="big-ok">It's saved on your computer.</p><p class="since">${since(j)}</p>` +
+        '<div class="btns"><button type="button" class="btn primary" data-act="open-video">Open video</button><button type="button" class="btn" data-act="open-folder">Open folder</button><button type="button" class="btn" data-act="reset">Make another ad</button></div>' +
+        '<p class="err" id="actErr" role="alert"></p></div></div>';
+    case "stopped": {
+      const e = j.error || {}, where = [e.account ? ACC(e.account) : "", e.clip ? "clip " + e.clip : ""].filter(Boolean).join(", ");
+      return h("The ad was stopped") +
+        `<div class="stop"><b>✗ ${esc(e.message || "Something went wrong.")}</b>${where ? `<p class="where">This happened on ${esc(where)}.</p>` : ""}<p>Nothing more was spent. You can try again.</p></div>` + startOver;
+    }
+    case "cancelled":
+      return h("Cancelled") + '<p class="big-ok">Cancelled - no credits were spent.</p>' + startOver;
+  }
+  return h("Working…") + `<p>${esc(j.step)}</p>`;
+}
+
+function liveText(j) {
+  if (!j) return "";
+  if (j.phase === "done") return `Your ${adLength(j)}ad is ready.`;
+  if (j.phase === "confirm") return "Your script is ready. Please check it and press Go.";
+  if (j.phase === "stopped") return "The ad was stopped. " + ((j.error && j.error.message) || "");
+  if (j.phase === "cancelled") return "Cancelled. No credits were spent.";
+  return j.step || "";
+}
+
+function render() {
+  const j = state && state.job;
+  $("#formView").hidden = !!j;
+  $("#jobView").hidden = !j;
+  if (!j) { lastPhase = ""; renderForm(); }
+  else {
+    const html = jobHtml(j);
+    if (html !== lastJobHtml) {
+      const err = $("#actErr") ? $("#actErr").textContent : "";
+      $("#job").innerHTML = html; lastJobHtml = html;
+      if ($("#actErr") && j.phase === lastPhase) $("#actErr").textContent = err;
+    }
+    if (j.phase !== lastPhase) { if (rendered) $("#job h2").focus(); lastPhase = j.phase; }
+  }
+  rendered = true;
+  const live = liveText(j);
+  if (live !== lastLive) { $("#live").textContent = live; lastLive = live; }
+}
+
+// ---------- events ----------
+document.addEventListener("change", (e) => {
+  const t = e.target;
+  if (t.type === "radio") { form[t.name] = t.name === "length" ? Number(t.value) : t.value; save(); renderForm(); }
+});
+document.addEventListener("input", (e) => {
+  const f = e.target.dataset.field;
+  if (f) { form[f] = e.target.value; save(); renderForm(); }
+});
+
+async function act(btn, fn) {
+  btn.disabled = true;
+  try { await fn(); state = await api("/api/state"); render(); }
+  catch (e) { btn.disabled = false; return e.message; }
+  btn.disabled = false;
+  return "";
+}
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.change) { document.getElementById(b.dataset.change).click(); return; }
+  if (b.dataset.login) {
+    const n = Number(b.dataset.login), el = $("#acct" + n);
+    el.dataset.err = "";
+    asked[n] = true;
+    const err = await act(b, () => api("/api/login", { account: n }));
+    if (err) { asked[n] = false; el.dataset.err = err; renderForm(); }
+    return;
+  }
+  if (b.id === "make") {
+    $("#makeErr").textContent = "";
+    const err = await act(b, () => api("/api/ad", {
+      length: form.length, resolution: form.resolution, language: form.language,
+      productName: form.productName.trim(), productDescription: form.productDescription.trim(), speech: form.speech.trim(),
+      productPhoto: form.productPhoto.path, modelPhoto: form.modelPhoto.path,
+    }));
+    $("#makeErr").textContent = err;
+    if (!err) window.scrollTo(0, 0);
+    return;
+  }
+  const a = b.dataset.act;
+  if (!a) return;
+  const call = { go: () => api("/api/confirm", { go: true }), cancel: () => api("/api/confirm", { go: false }),
+    "open-video": () => api("/api/open", { what: "video" }), "open-folder": () => api("/api/open", { what: "folder" }),
+    reset: () => api("/api/reset", {}) }[a];
+  const err = await act(b, call);
+  if ($("#actErr")) $("#actErr").textContent = err;
+  if (a === "reset" && !err) window.scrollTo(0, 0);
+});
+
+document.querySelectorAll("[data-field]").forEach((el) => { el.value = form[el.dataset.field] || ""; });
+renderForm();
+poll();
+</script>
+</body>
+</html>
