@@ -89,3 +89,10 @@ retries on its own, so no more credits are spent. What to do:
 - "refused" or "policy": try a different photo of the person, or change what they say.
 - Anything else: start a new ad and try once more. If it happens again, send the message on the page (and the
   file `log.txt` in the `.ugc-ad-maker` folder inside your user folder) to whoever set this up for you.
+
+## Updates
+
+When the app shows **A new version of UGC Ad Maker is ready**, click **Update now**. That's it: it takes about a
+minute, the black window restarts the app by itself, and the page reloads. Updating never spends credits. You can
+update when no ad is being made; to look for a new version yourself, click **Check for updates** at the bottom of the
+page.

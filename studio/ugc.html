@@ -134,6 +134,19 @@ tfoot td{font-weight:700;border-bottom:0}
 .where{margin-top:6px;color:var(--ink);font-weight:600}
 .big-ok{font-size:22px;font-weight:600;margin:4px 0 6px}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+/* updates: calm, never competing with making an ad */
+.upd{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;justify-content:space-between;margin-top:12px;padding:14px 18px;border-radius:var(--r);background:var(--goBg);border:1px solid #bfdfc8;color:#1d4d31;font-size:17px}
+.upd b{display:block;font-size:18px}
+.upd ul{margin:4px 0 0;padding-left:20px;color:var(--ink);font-size:16px}
+.upd .act{display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+.upd .act small{color:var(--dim);font-size:15px}
+.upd.wait{justify-content:flex-start}
+.upd.bad{background:var(--warnBg);border-color:#ecd49a;color:#5c3d00}
+.upd details{margin-top:6px;font-size:14px}
+.upd pre{white-space:pre-wrap;font-size:13px;margin-top:4px;color:var(--dim)}
+.foot{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;margin-top:32px;font-size:15px;color:var(--dim)}
+.foot .link{font-size:15px;font-weight:600;padding:2px}
+.foot .link:disabled{color:var(--dim);cursor:default;text-decoration:none}
 @media(max-width:560px){
   body{padding:0 12px 48px} .stripe{margin:0 -12px}
   .card{padding:18px 16px} h1{font-size:28px} h2{font-size:23px}
@@ -154,6 +167,7 @@ tfoot td{font-weight:700;border-bottom:0}
     <p>Turn a product photo into a short video ad.</p>
   </header>
   <div id="banner" class="banner" role="alert" hidden></div>
+  <section id="upd" class="upd" role="status" hidden></section>
   <p id="live" class="sr" aria-live="polite"></p>
 
   <main id="formView">
@@ -222,6 +236,8 @@ tfoot td{font-weight:700;border-bottom:0}
   <main id="jobView" hidden>
     <section class="card" id="job"></section>
   </main>
+
+  <footer class="foot"><span id="ver"></span><button type="button" class="link" id="checkUpd">Check for updates</button><span id="updNote" aria-live="polite"></span></footer>
 </div>
 
 <script>
@@ -242,6 +258,9 @@ let fails = 0;           // network failures in a row
 const asked = {};        // account n -> true after we asked it to sign in
 const uploading = {};    // field -> true while a photo uploads
 let lastJobHtml = "", lastPhase = "", lastLive = "", rendered = false;
+const UPD_KEY = "ugc-updating"; // sessionStorage: set while this tab waits for the app to update and restart
+let upd = null, updErr = "", updNote = "";
+const updatingNow = () => Date.now() - Number(sessionStorage.getItem(UPD_KEY) || 0) < 5 * 60000;
 
 // ---------- talking to the app ----------
 function banner(kind) {
@@ -260,8 +279,10 @@ async function api(path, body) {
   }
   let r;
   try { r = await fetch(path, opt); }
-  catch { if (++fails >= 3) banner("down"); throw new Error("Couldn't reach the app. Please check it is still running."); }
+  catch { if (++fails >= 3 && !updatingNow()) banner("down"); throw new Error("Couldn't reach the app. Please check it is still running."); }
   fails = 0;
+  // After an update the app restarts with a new token: this tab then reloads itself instead of asking to.
+  if (r.status === 401 && updatingNow()) { location.reload(); throw new Error("Reloading..."); }
   if (r.status === 401 || r.status === 403) { banner("reload"); throw new Error("Please reload this page."); }
   banner(null);
   let data = {};
@@ -272,7 +293,48 @@ async function api(path, body) {
 
 async function poll() {
   try { state = await api("/api/state"); render(); } catch {}
+  if (updatingNow() || (upd && ["updating", "restarting"].includes(upd.state))) await checkUpdate(false);
   setTimeout(poll, 1500);
+}
+
+// ---------- updates ----------
+async function checkUpdate(force) {
+  try { upd = await api("/api/update" + (force ? "?force=1" : "")); }
+  catch (e) { if (force) updNote = e.message; renderUpdate(); return; }
+  if (sessionStorage.getItem(UPD_KEY) && !["updating", "restarting"].includes(upd.state)) {
+    sessionStorage.removeItem(UPD_KEY);
+    if (upd.state === "up-to-date") updNote = "Updated ✓";
+  }
+  if (force) updNote = upd.state === "up-to-date" ? "You have the latest version ✓" : upd.state === "unavailable" ? upd.message || "" : "";
+  renderUpdate();
+}
+
+function renderUpdate() {
+  const v = state && state.version;
+  const day = v && v.date ? new Date(v.date + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "";
+  $("#ver").textContent = v ? "Version " + v.sha + (day ? " (" + day + ")" : "") + " ·" : "";
+  $("#updNote").textContent = updNote;
+  const s = upd && upd.state, box = $("#upd");
+  const j = state && state.job, adOn = j && !["done", "stopped", "cancelled"].includes(j.phase);
+  const signing = state && state.accounts.some((a) => a.loggingIn);
+  let cls = "upd", html = "";
+  if (s === "updating" || s === "restarting" || (updatingNow() && s !== "failed")) {
+    cls += " wait";
+    html = '<span class="spin"></span><div><b>Updating... this takes about a minute.</b>Don\'t close the black window.</div>';
+  } else if (s === "available") {
+    const why = adOn ? "You can update when this ad is finished." : signing ? "Finish signing in first." : "";
+    const ch = (upd.changes || []).map((c) => `<li>${esc(c)}</li>`).join("");
+    html = `<div><b>A new version of UGC Ad Maker is ready</b>${ch ? `<ul>${ch}</ul>` : ""}</div>` +
+      `<div class="act"><button type="button" class="btn primary" data-update ${why ? "disabled" : ""}>Update now</button>${why ? `<small>${why}</small>` : ""}` +
+      `<span class="err" role="alert">${esc(updErr)}</span></div>`;
+  } else if (s === "failed") {
+    cls += " bad";
+    const [first, ...rest] = String(upd.message || "The update didn't finish.").split("\n");
+    html = `<div><b>${esc(first)}</b>Your app still works - try again later.` +
+      (rest.length ? `<details><summary>Details</summary><pre>${esc(rest.join("\n"))}</pre></details>` : "") + "</div>";
+  }
+  box.hidden = !html;
+  if (box.dataset.html !== cls + html) { box.className = cls; box.innerHTML = html; box.dataset.html = cls + html; }
 }
 
 // ---------- form ----------
@@ -466,6 +528,7 @@ function render() {
     if (j.phase !== lastPhase) { if (rendered) $("#job h2").focus(); lastPhase = j.phase; }
   }
   rendered = true;
+  renderUpdate();
   const live = liveText(j);
   if (live !== lastLive) { $("#live").textContent = live; lastLive = live; }
 }
@@ -492,6 +555,20 @@ document.addEventListener("click", async (e) => {
   const b = e.target.closest("button");
   if (!b) return;
   if (b.dataset.change) { document.getElementById(b.dataset.change).click(); return; }
+  if (b.id === "checkUpd") {
+    b.disabled = true; updNote = "Checking…"; renderUpdate();
+    await checkUpdate(true);
+    b.disabled = false;
+    return;
+  }
+  if (b.hasAttribute("data-update")) {
+    b.disabled = true; updErr = ""; updNote = "";
+    sessionStorage.setItem(UPD_KEY, String(Date.now()));
+    try { await api("/api/update", {}); upd = Object.assign({}, upd, { state: "updating" }); }
+    catch (e) { sessionStorage.removeItem(UPD_KEY); updErr = e.message; b.disabled = false; }
+    renderUpdate();
+    return;
+  }
   if (b.dataset.login) {
     const n = Number(b.dataset.login), el = $("#acct" + n);
     el.dataset.err = "";
@@ -524,6 +601,8 @@ document.addEventListener("click", async (e) => {
 document.querySelectorAll("[data-field]").forEach((el) => { el.value = form[el.dataset.field] || ""; });
 renderForm();
 poll();
+checkUpdate(false);
+setInterval(() => checkUpdate(false), 30 * 60000);
 </script>
 </body>
 </html>
