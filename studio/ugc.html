@@ -303,7 +303,7 @@ function renderPhoto(box) {
   const field = box.dataset.photo, p = form[field], name = box.dataset.name, id = "file-" + field;
   const html = `<label class="lbl" for="${id}">${name} <small>(JPG, PNG or WEBP, up to 20 MB)</small></label>` +
     `<label class="drop ${p ? "has" : ""}">` +
-      `<input type="file" id="${id}" accept="image/jpeg,image/png,image/webp">` +
+      `<input type="file" id="${id}" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp">` +
       (p ? `<img src="${esc(p.url)}" alt="${name}">`
          : uploading[field] ? '<span class="spin lg"></span><b>Uploading…</b>'
          : '<span class="plus" aria-hidden="true">+</span><b>Drop a photo here</b><span>or click to choose one</span>') +
@@ -325,7 +325,7 @@ function renderPhoto(box) {
 async function upload(box, file) {
   const field = box.dataset.photo;
   box.dataset.err = "";
-  if (!TYPES.includes(file.type)) box.dataset.err = "Please choose a JPG, PNG or WEBP photo.";
+  if (!TYPES.includes(file.type) && !/\.(jpe?g|png|webp)$/i.test(file.name)) box.dataset.err = "Please choose a JPG, PNG or WEBP photo.";
   else if (file.size > MAX_BYTES) box.dataset.err = "That photo is too big. Please choose one under 20 MB.";
   if (box.dataset.err) return renderForm();
   uploading[field] = true; form[field] = null; renderForm();

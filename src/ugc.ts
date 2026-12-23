@@ -727,8 +727,6 @@ function startServer(deps: Deps, workers: Record<AccountNo, McpWorker>) {
     if (route === "POST /api/upload") {
       const kind = url.searchParams.get("kind");
       if (kind !== "product" && kind !== "model") throw new HttpError(400, "Unknown photo type.");
-      const type = IMAGE_TYPES[(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase()];
-      if (!type) throw new HttpError(415, "Please use a JPG, PNG or WEBP photo. (iPhone HEIC photos are not supported: take a screenshot of the photo, or save it as JPG.)");
       if (Number(req.headers["content-length"] ?? 0) > MAX_UPLOAD) throw new HttpError(413, "That photo is too big (more than 20 MB). Please use a smaller one.");
       let body: Buffer;
       try {
@@ -736,7 +734,9 @@ function startServer(deps: Deps, workers: Record<AccountNo, McpWorker>) {
       } catch {
         throw new HttpError(413, "That photo is too big (more than 20 MB). Please use a smaller one.");
       }
-      if (!body.length || !type.magic(body)) throw new HttpError(400, "That file is not a photo this app can read. Please use a JPG, PNG or WEBP photo.");
+      // Sniffed from the bytes: Windows often labels .webp with no type at all, so the browser's label is not trusted.
+      const type = Object.values(IMAGE_TYPES).find((t) => body.length > 12 && t.magic(body));
+      if (!type) throw new HttpError(415, "Please use a JPG, PNG or WEBP photo. (iPhone HEIC photos are not supported: take a screenshot of the photo, or save it as JPG.)");
       mkdirSync(UPLOADS, { recursive: true });
       const path = join(UPLOADS, `${kind}-${randomBytes(6).toString("hex")}${type.ext}`);
       writeFileSync(path, body);
