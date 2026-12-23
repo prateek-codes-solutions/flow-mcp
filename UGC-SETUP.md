@@ -1,8 +1,8 @@
 # UGC Ad Maker: setup and how to use it
 
 UGC Ad Maker turns a product photo and a photo of a person into a short vertical video ad, with that person holding
-the product and talking about it. It runs on your Windows PC, writes the script with Antigravity, and makes the video
-in Google Flow with your own Flow credits.
+the product and talking about it. It runs on your Windows PC, writes the script with the Antigravity command-line
+tool (agy, installed and signed in during setup), and makes the video in Google Flow with your own Flow credits.
 
 ## Setup (once)
 
@@ -33,19 +33,26 @@ problem before moving on. Do not change any other settings on this computer.
    npm run build
    Both must finish without errors.
 
-4. Install the Antigravity command-line tool (agy), because the app uses it to write ad scripts:
-   Check first with: agy --version   (also try: & "$env:LOCALAPPDATA\agy\bin\agy.exe" --version)
-   If it is missing, install it in PowerShell with:
-   irm https://antigravity.google/cli/install.ps1 | iex
-   Then reload PATH as in step 1 and check agy --version again. If it still fails, find out why and fix it.
-   If it is not signed in, run: agy login  and ask me to finish signing in in the browser.
+4. The app writes every ad script with the Antigravity command-line tool (agy), running in the background.
+   The Antigravity app alone is not enough: agy must be installed AND signed in.
+   a. Check if it is installed: agy --version
+      (also try: & "$env:LOCALAPPDATA\agy\bin\agy.exe" --version)
+   b. If it is missing, install it in PowerShell with:
+      irm https://antigravity.google/cli/install.ps1 | iex
+      Then reload PATH as in step 1 and check agy --version again. If it still fails, find out why and fix it.
+   c. Sign it in: run  agy login  . It opens a browser window. Tell me: "Sign in to Antigravity in the browser
+      window that just opened, with your Google account, then reply done." Wait for my reply.
+   d. Prove it works in the background (this is exactly how the app uses it):
+      agy -p "Reply with the single word OK" --output-format json --print-timeout 120s
+      The output must contain "status":"SUCCESS". If it does not, run agy login again and repeat this check.
+      Do not go on to step 5 until it passes.
 
 5. Create the desktop icon:
    powershell -ExecutionPolicy Bypass -File scripts\ugc-shortcut.ps1
 
 6. Start the app by opening "UGC Ad Maker.cmd" in the flow-mcp folder (or the new desktop icon). A black window and
-   then a browser page at http://127.0.0.1:8850 should open. Tell me when it is running. Do not log in to any Google
-   account for me and do not make an ad.
+   then a browser page at http://127.0.0.1:8850 should open. Tell me when it is running. Do not sign in to Google Flow
+   for me (I do that inside the app) and do not make an ad.
 ```
 
 ## How to use it
