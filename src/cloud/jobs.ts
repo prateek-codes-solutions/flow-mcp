@@ -151,16 +151,6 @@ export class Jobs {
     }
   }
 
-  private agyEnv(userId: number): Record<string, string> {
-    try {
-      return this.d.ext.agyEnv(userId);
-    } catch (e) {
-      this.d.log(`agyEnv: ${errText(e)} (using the default agy home)`);
-      const home = join(this.d.config.home, "agy", String(userId));
-      return { HOME: home, USERPROFILE: home };
-    }
-  }
-
   async create(user: User, b: Record<string, unknown>) {
     const brandId = Number(b.brandId);
     if (!Number.isInteger(brandId) || !ownsBrand(this.d.db, user.id, brandId)) throw new HttpError(404, "That brand was not found.");
@@ -183,13 +173,14 @@ export class Jobs {
       modelPhoto: photo(b.modelPhoto, "model"),
     };
     if (!canMakeAd(entitlement(this.d.db, user.id))) throw new HttpError(402, "You have no ads left. Redeem a code to make more.");
-    let agy: { signedIn: boolean } | null = null;
+    let agy: { signedIn: boolean };
     try {
       agy = await this.d.ext.agyStatus(user.id);
     } catch (e) {
-      this.d.log(`agyStatus: ${errText(e)} (not checked)`);
+      this.d.log(`agyStatus: ${errText(e)}`);
+      throw new HttpError(503, "Antigravity isn't answering on the server, so the script can't be written. Try again in a minute.");
     }
-    if (agy && !agy.signedIn) throw new HttpError(400, "Sign in to Antigravity first, on the Antigravity card. It writes the script.");
+    if (!agy.signedIn) throw new HttpError(400, "Sign in to Antigravity first, on the Antigravity card. It writes the script.");
     const choice = this.d.accounts.choose(brandId, length, input.resolution);
     if (!choice.ok) throw new HttpError(400, choice.message);
 
@@ -214,7 +205,7 @@ export class Jobs {
 
   private async write(id: string, userId: number, brandId: number, input: Input) {
     try {
-      const env = this.agyEnv(userId);
+      const env = this.d.ext.agyEnv(userId);
       const { script } = await writeScript({
         agy: (args, cwd) => this.d.agy(args, cwd, env),
         dir: this.dir(id),

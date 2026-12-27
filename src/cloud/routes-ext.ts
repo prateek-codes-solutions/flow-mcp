@@ -2,7 +2,9 @@
 // (/api/agy/*). A calls ext.registerRoutes once at start-up; agyEnv/agyStatus/ensureChrome need it called first.
 import * as agy from "./agy.js";
 import * as chrome from "./chrome.js";
-import type { CloudExt, ExtDeps, Handler } from "./ext-types.js";
+import type { CloudExt, Handler } from "./types.js";
+
+type ExtDeps = Parameters<CloudExt["registerRoutes"]>[1];
 import { parseInput, sessionFor, sseEvent, startSession } from "./screencast.js";
 
 const HEARTBEAT_MS = 15_000;
