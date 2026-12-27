@@ -1,0 +1,309 @@
+// UGC Ad Maker Cloud: jobs. Create (agy writes the script, then the plan is shown), confirm (one ad is charged, then
+// queued), the queue (UGC_CLOUD_MAX_JOBS at once, one job per account), cancel, and the refund rule: an ad is given
+// back when its job ends before any Flow credits were spent. Everything is kept in SQLite.
+import { randomBytes } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { extname, join } from "node:path";
+import { Stop, errText, writeScript, type AgyResult, type Log, type Media } from "../ugc-pipeline.js";
+import type { Language, Length, Resolution, Script } from "../ugc-plan.js";
+import type { Accounts, PlanRow } from "./accounts.js";
+import { ownsBrand } from "./auth.js";
+import { canMakeAd, charge, entitlement, giveBack } from "./codes.js";
+import type { Config } from "./config.js";
+import { all, one, run, tx, type Db, type Row } from "./db.js";
+import { Cancelled, generate, type Phase } from "./pipeline.js";
+import { HttpError, type CloudExt, type User } from "./types.js";
+
+export type CloudAgy = (args: string[], cwd: string, env: Record<string, string>) => Promise<AgyResult>;
+
+export interface JobDeps {
+  db: Db;
+  config: Config;
+  accounts: Accounts;
+  ext: CloudExt;
+  agy: CloudAgy;
+  media: Media;
+  log: Log;
+}
+
+export const UPLOAD_ID = /^(product|model)-[0-9a-f]{24}\.(jpg|png|webp)$/;
+export const JOB_ID = /^[A-Za-z0-9_-]{16}$/;
+const LANGUAGES: Language[] = ["Hinglish", "Hindi", "English"];
+const AGY_HINT = "If Antigravity is signed out, sign in to it again on the Antigravity card.";
+
+const text = (v: unknown, name: string, max: number): string => {
+  if (typeof v !== "string" || !v.trim()) throw new HttpError(400, `Please fill in ${name}.`);
+  if (v.trim().length > max) throw new HttpError(400, `${name[0].toUpperCase()}${name.slice(1)} is too long (at most ${max} characters).`);
+  return v.trim();
+};
+
+interface Input {
+  length: Length;
+  resolution: Resolution;
+  language: Language;
+  productName: string;
+  productDescription: string;
+  speech: string;
+  productPhoto: string;
+  modelPhoto: string;
+}
+
+export class Jobs {
+  private running = new Map<string, { cancel: boolean }>();
+
+  constructor(private d: JobDeps) {
+    this.recover();
+  }
+
+  dir = (id: string) => join(this.d.config.home, "jobs", id);
+  upload = (userId: number, id: string) => join(this.d.config.home, "uploads", String(userId), id);
+
+  private log(id: string, msg: string) {
+    try {
+      mkdirSync(this.dir(id), { recursive: true });
+      appendFileSync(join(this.dir(id), "log.txt"), `${new Date().toISOString()} ${msg}\n`);
+    } catch {
+      // A log line must never break an ad.
+    }
+  }
+
+  private row(id: string): Row | undefined {
+    return one(this.d.db, "SELECT * FROM jobs WHERE id = ?", id);
+  }
+
+  // Another user's job is "not found", never "forbidden".
+  private own(user: User, id: string): Row {
+    const r = JOB_ID.test(id) ? this.row(id) : undefined;
+    if (!r || Number(r.user_id) !== user.id) throw new HttpError(404, "That ad was not found.");
+    return r;
+  }
+
+  view(r: Row) {
+    const plan = (r.plan ? JSON.parse(r.plan) : []) as PlanRow[];
+    const script = r.script ? { clips: (JSON.parse(r.script) as Script).clips.map((c) => ({ line: c.line })) } : null;
+    const result = r.result ? { url: `/media/jobs/${r.id}/final.mp4`, seconds: (JSON.parse(r.result) as { seconds: number }).seconds } : null;
+    return {
+      id: String(r.id),
+      brandId: Number(r.brand_id),
+      status: String(r.status),
+      phase: String(r.phase),
+      input: JSON.parse(r.input),
+      script,
+      plan,
+      creditsTotal: plan.reduce((s, p) => s + p.credits, 0),
+      creditsUsed: Number(r.credits_used),
+      progress: r.progress ? JSON.parse(r.progress) : null,
+      cancelling: this.running.get(String(r.id))?.cancel === true,
+      error: r.error ?? null,
+      result,
+      created: Number(r.created),
+      updated: Number(r.updated),
+    };
+  }
+
+  get = (user: User, id: string) => this.view(this.own(user, id));
+  list = (user: User) => all(this.d.db, "SELECT * FROM jobs WHERE user_id = ? ORDER BY created DESC, rowid DESC LIMIT 50", user.id).map((r) => this.view(r));
+
+  private progress(id: string, phase: Phase, clip: number | null, message: string) {
+    const r = this.row(id);
+    const of = r?.plan ? (JSON.parse(r.plan) as PlanRow[]).length : null;
+    run(this.d.db, "UPDATE jobs SET phase = ?, progress = ?, updated = ? WHERE id = ? AND status = 'active'", phase, JSON.stringify({ clip, of, message }), Date.now(), id);
+    this.log(id, `${phase}${clip ? ` clip ${clip}` : ""}: ${message}`);
+  }
+
+  // Ends an active job. With no Flow credits spent, a charged ad is given back.
+  private end(id: string, status: "done" | "failed" | "cancelled", fields: { error?: string; result?: string; message: string }) {
+    tx(this.d.db, () => {
+      const r = this.row(id);
+      if (!r || r.status !== "active") return;
+      const refund = status !== "done" && r.charged === 1 && Number(r.credits_used) === 0;
+      if (refund) giveBack(this.d.db, Number(r.user_id));
+      const note = refund ? " Your ad was given back, so it does not count." : "";
+      run(
+        this.d.db,
+        "UPDATE jobs SET status = ?, phase = ?, charged = ?, error = ?, result = ?, progress = ?, updated = ? WHERE id = ?",
+        status,
+        status,
+        refund ? 0 : r.charged,
+        fields.error ? fields.error + note : null,
+        fields.result ?? null,
+        JSON.stringify({ clip: null, of: r.plan ? JSON.parse(r.plan).length : null, message: fields.message + (fields.error ? "" : note) }),
+        Date.now(),
+        id,
+      );
+      this.log(id, `${status.toUpperCase()}${fields.error ? `: ${fields.error}` : ""}${refund ? " (ad given back)" : ""}`);
+    });
+  }
+
+  private fail(id: string, e: unknown) {
+    const message = e instanceof Stop || e instanceof HttpError ? e.message : `Something went wrong: ${errText(e)}. The ad was stopped so no more credits are spent.`;
+    this.d.log(`job ${id} failed: ${errText(e)}`);
+    this.end(id, "failed", { error: message, message: "Stopped. See the message below." });
+  }
+
+  // A server restart loses every running pipeline: those jobs fail (and are given back when nothing was spent).
+  private recover() {
+    for (const r of all(this.d.db, "SELECT id FROM jobs WHERE status = 'active'")) {
+      this.end(String(r.id), "failed", { error: "The server restarted while this ad was being made, so it was stopped.", message: "Stopped. See the message below." });
+    }
+  }
+
+  private agyEnv(userId: number): Record<string, string> {
+    try {
+      return this.d.ext.agyEnv(userId);
+    } catch (e) {
+      this.d.log(`agyEnv: ${errText(e)} (using the default agy home)`);
+      const home = join(this.d.config.home, "agy", String(userId));
+      return { HOME: home, USERPROFILE: home };
+    }
+  }
+
+  async create(user: User, b: Record<string, unknown>) {
+    const brandId = Number(b.brandId);
+    if (!Number.isInteger(brandId) || !ownsBrand(this.d.db, user.id, brandId)) throw new HttpError(404, "That brand was not found.");
+    const length = Number(b.length);
+    if (length !== 16 && length !== 32) throw new HttpError(400, "Pick a length: 16 seconds or 32 seconds.");
+    if (b.resolution !== "720p" && b.resolution !== "360p") throw new HttpError(400, "Pick a quality: 720p or 360p.");
+    if (!LANGUAGES.includes(b.language as Language)) throw new HttpError(400, "Pick a language: Hinglish, Hindi or English.");
+    const photo = (v: unknown, what: string) => {
+      if (typeof v !== "string" || !UPLOAD_ID.test(v) || !v.startsWith(`${what}-`) || !existsSync(this.upload(user.id, v))) throw new HttpError(400, `Please upload the ${what} photo again.`);
+      return v;
+    };
+    const input: Input = {
+      length,
+      resolution: b.resolution,
+      language: b.language as Language,
+      productName: text(b.productName, "the product name", 100),
+      productDescription: text(b.productDescription, "the product description", 2000),
+      speech: text(b.speech, "what the person should say", 1000),
+      productPhoto: photo(b.productPhoto, "product"),
+      modelPhoto: photo(b.modelPhoto, "model"),
+    };
+    if (!canMakeAd(entitlement(this.d.db, user.id))) throw new HttpError(402, "You have no ads left. Redeem a code to make more.");
+    let agy: { signedIn: boolean } | null = null;
+    try {
+      agy = await this.d.ext.agyStatus(user.id);
+    } catch (e) {
+      this.d.log(`agyStatus: ${errText(e)} (not checked)`);
+    }
+    if (agy && !agy.signedIn) throw new HttpError(400, "Sign in to Antigravity first, on the Antigravity card. It writes the script.");
+    const choice = this.d.accounts.choose(brandId, length, input.resolution);
+    if (!choice.ok) throw new HttpError(400, choice.message);
+
+    const id = randomBytes(12).toString("base64url");
+    const now = Date.now();
+    run(
+      this.d.db,
+      "INSERT INTO jobs(id, user_id, brand_id, status, phase, input, progress, created, updated) VALUES (?, ?, ?, 'active', 'writing', ?, ?, ?, ?)",
+      id,
+      user.id,
+      brandId,
+      JSON.stringify(input),
+      JSON.stringify({ clip: null, of: null, message: "Writing the script with Antigravity (about a minute)" }),
+      now,
+      now,
+    );
+    this.log(id, `created by user ${user.id}: ${JSON.stringify(input)}`);
+    void this.write(id, user.id, brandId, input);
+    return this.view(this.row(id)!);
+  }
+
+  private async write(id: string, userId: number, brandId: number, input: Input) {
+    try {
+      const env = this.agyEnv(userId);
+      const { script } = await writeScript({
+        agy: (args, cwd) => this.d.agy(args, cwd, env),
+        dir: this.dir(id),
+        input: { ...input, productPhoto: this.upload(userId, input.productPhoto), modelPhoto: this.upload(userId, input.modelPhoto) },
+        length: input.length,
+        clipCount: input.length === 32 ? 4 : 2,
+        log: (m) => this.log(id, m),
+        step: (s) => this.progress(id, "writing", null, s),
+        signInHint: AGY_HINT,
+      });
+      if (this.row(id)?.status !== "active") return; // cancelled while writing
+      const choice = this.d.accounts.choose(brandId, input.length, input.resolution);
+      if (!choice.ok) throw new Stop(choice.message);
+      run(this.d.db, "UPDATE jobs SET script = ?, plan = ?, accounts = ? WHERE id = ?", JSON.stringify(script), JSON.stringify(choice.plan), JSON.stringify(choice.accounts), id);
+      this.progress(id, "confirm", null, `Check the script and the cost (${choice.total} credits), then confirm`);
+    } catch (e) {
+      this.fail(id, e);
+    }
+  }
+
+  confirm(user: User, id: string) {
+    const r = this.own(user, id);
+    if (r.status !== "active" || r.phase !== "confirm") throw new HttpError(409, "This ad is not waiting for your OK.");
+    tx(this.d.db, () => {
+      const charged = charge(this.d.db, user.id);
+      run(this.d.db, "UPDATE jobs SET charged = ?, phase = 'queued', updated = ? WHERE id = ?", charged, Date.now(), id);
+    });
+    this.progress(id, "queued", null, "Waiting for a free slot to start");
+    this.pump();
+    return this.view(this.row(id)!);
+  }
+
+  // Before generation starts the job ends at once. While clips are being made it ends before the next clip. Joining
+  // spends nothing and takes seconds, so it is not interrupted.
+  cancel(user: User, id: string) {
+    const r = this.own(user, id);
+    if (r.status !== "active") throw new HttpError(409, "This ad is already finished.");
+    const live = this.running.get(id);
+    if (!live) this.end(id, "cancelled", { message: "Cancelled." });
+    else if (r.phase === "joining") throw new HttpError(409, "All the clips are made; the ad is being joined and is ready in a moment.");
+    else {
+      live.cancel = true;
+      this.log(id, "cancel asked; it takes effect before the next clip");
+    }
+    return this.view(this.row(id)!);
+  }
+
+  pump() {
+    for (const r of all(this.d.db, "SELECT id, accounts FROM jobs WHERE status = 'active' AND phase = 'queued' ORDER BY created")) {
+      if (this.running.size >= this.d.config.maxJobs) return;
+      const id = String(r.id);
+      const ids = JSON.parse(r.accounts) as number[];
+      if (this.running.has(id) || ids.some((a) => this.d.accounts.isBusy(a))) continue;
+      this.start(id, ids);
+    }
+  }
+
+  private start(id: string, ids: number[]) {
+    const r = this.row(id)!;
+    const input = JSON.parse(r.input) as Input;
+    const live = { cancel: false };
+    this.running.set(id, live);
+    for (const a of ids) this.d.accounts.busy.add(a);
+    this.d.accounts.markUsed(ids);
+    const dir = this.dir(id);
+    this.log(id, `started on accounts ${ids.join(", ")}`);
+    generate({
+      jobId: id,
+      dir,
+      project: `${id}.flow`,
+      plan: JSON.parse(r.plan) as PlanRow[],
+      script: JSON.parse(r.script) as Script,
+      refs: [join(dir, `product${extname(input.productPhoto)}`), join(dir, `model${extname(input.modelPhoto)}`)],
+      input,
+      worker: (a) => this.d.accounts.worker(a),
+      ready: (a) => this.d.accounts.ready(a),
+      account: (a, s) => this.d.accounts.update(a, s),
+      media: this.d.media,
+      progress: (phase, clip, message) => this.progress(id, phase, clip, message),
+      spent: (credits) => run(this.d.db, "UPDATE jobs SET credits_used = credits_used + ?, updated = ? WHERE id = ?", credits, Date.now(), id),
+      cancelled: () => live.cancel,
+      log: (m) => this.log(id, m),
+    })
+      .then(({ seconds }) => this.end(id, "done", { result: JSON.stringify({ seconds }), message: `Your ${seconds}-second ad is ready.` }))
+      .catch((e) => (e instanceof Cancelled ? this.end(id, "cancelled", { message: "Cancelled before the next clip." }) : this.fail(id, e)))
+      .finally(() => {
+        for (const a of ids) this.d.accounts.busy.delete(a);
+        this.running.delete(id);
+        this.pump();
+      });
+  }
+
+  get active(): number {
+    return this.running.size;
+  }
+}
