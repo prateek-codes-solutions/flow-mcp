@@ -1,36 +1,148 @@
-// STUB owned by workstream B (Chrome, remote sign-in, agy). B replaces this body; A only relies on the CloudExt shape.
-import { spawn } from "node:child_process";
-import { join } from "node:path";
-import { config } from "./config.js";
-import type { CloudExt } from "./types.js";
+// B's routes, mounted by A's server: remote Google sign-in (/api/signin/*) and each friend's Antigravity sign-in
+// (/api/agy/*). A calls ext.registerRoutes once at start-up; agyEnv/agyStatus/ensureChrome need it called first.
+import * as agy from "./agy.js";
+import * as chrome from "./chrome.js";
+import type { CloudExt, ExtDeps, Handler } from "./ext-types.js";
+import { parseInput, sessionFor, sseEvent, startSession } from "./screencast.js";
 
-const agyEnv = (userId: number): Record<string, string> => {
-  const home = join(config.home, "agy", String(userId));
-  return { HOME: home, USERPROFILE: home };
+const HEARTBEAT_MS = 15_000;
+let deps: ExtDeps | null = null;
+
+const ready = () => {
+  if (!deps) throw new Error("ext.registerRoutes was not called");
+  return deps;
+};
+
+// Only people who use the account's brand may touch it. Everyone else gets "not found", as for any other user's things.
+export function canUseAccount(d: Pick<ExtDeps, "accounts">, userId: number, accountId: number): boolean {
+  if (!chrome.validAccountId(accountId)) return false;
+  const brand = d.accounts.brandOf(accountId);
+  return brand !== null && d.accounts.userCanUseBrand(userId, brand);
+}
+
+const NOT_FOUND = { error: "That Google account was not found." };
+const NO_SESSION = { error: "The sign-in screen is closed. Tap Sign in to open it again." };
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+// Turns a thrown error into a plain-English JSON reply.
+const safe =
+  (h: Handler): Handler =>
+  async (ctx) => {
+    try {
+      await h(ctx);
+    } catch (e) {
+      if (!ctx.res.headersSent) ctx.json(500, { error: errText(e) });
+      else ctx.res.end();
+    }
+  };
+
+// Handlers for one account: checks the id and the brand, and hands on the account id.
+const forAccount =
+  (h: (ctx: Parameters<Handler>[0], accountId: number) => Promise<void> | void): Handler =>
+  (ctx) => {
+    const id = Number(ctx.params[0]);
+    if (!canUseAccount(ready(), ctx.user.id, id)) return ctx.json(404, NOT_FOUND);
+    return h(ctx, id);
+  };
+
+// The open session for this account, if it belongs to this person.
+const mine = (accountId: number, userId: number) => {
+  const s = sessionFor(accountId);
+  return s && !s.closed && s.userId === userId ? s : null;
 };
 
 export const ext: CloudExt = {
-  registerRoutes() {},
-  agyEnv,
-  agyStatus(userId) {
-    return new Promise((ok) => {
-      let out = "";
-      const child = spawn("agy", ["login", "--status"], { env: { ...process.env, ...agyEnv(userId) }, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-      const timer = setTimeout(() => child.kill(), 15_000);
-      child.stdout.on("data", (b: Buffer) => (out += b.toString()));
-      child.stderr.on("data", (b: Buffer) => (out += b.toString()));
-      child.on("error", () => {
-        clearTimeout(timer);
-        ok({ signedIn: false, email: null });
-      });
-      child.on("close", (code) => {
-        clearTimeout(timer);
-        const signedIn = code === 0 && !/not (signed|logged) in|signed out|logged out/i.test(out);
-        ok({ signedIn, email: signedIn ? (out.match(/[\w.+-]+@[\w-]+(\.[\w-]+)+/)?.[0] ?? null) : null });
-      });
-    });
+  registerRoutes(r, d) {
+    deps = d;
+
+    r.post(
+      /^\/api\/signin\/(\d+)\/start$/,
+      safe(
+        forAccount(async (ctx, id) => {
+          const { cdpPort } = await chrome.ensureChrome(d.config, id);
+          const s = await startSession(id, ctx.user.id, cdpPort);
+          ctx.json(200, { sessionId: s.id });
+        }),
+      ),
+    );
+
+    r.get(
+      /^\/api\/signin\/(\d+)\/frames$/,
+      safe(
+        forAccount((ctx, id) => {
+          const s = mine(id, ctx.user.id);
+          if (!s) return ctx.json(404, NO_SESSION);
+          const { req, res } = ctx;
+          res.writeHead(200, {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-transform",
+            Connection: "keep-alive",
+            "X-Accel-Buffering": "no",
+          });
+          res.write(": open\n\n");
+          let unsub = () => {};
+          const end = () => {
+            clearInterval(beat);
+            unsub();
+            if (!res.writableEnded) res.end();
+          };
+          const beat = setInterval(() => res.write(": ping\n\n"), HEARTBEAT_MS);
+          unsub = s.subscribe((event, data) => {
+            if (res.writableEnded) return;
+            res.write(sseEvent(event, data));
+            if (event === "closed") end();
+          });
+          req.on("close", end);
+          res.on("error", end);
+        }),
+      ),
+    );
+
+    r.post(
+      /^\/api\/signin\/(\d+)\/input$/,
+      safe(
+        forAccount(async (ctx, id) => {
+          const s = mine(id, ctx.user.id);
+          if (!s) return ctx.json(404, NO_SESSION);
+          const input = parseInput(await ctx.body());
+          if (typeof input === "string") return ctx.json(400, { error: input });
+          await s.input(input);
+          ctx.json(200, {});
+        }),
+      ),
+    );
+
+    r.post(
+      /^\/api\/signin\/(\d+)\/done$/,
+      safe(
+        forAccount(async (ctx, id) => {
+          await mine(id, ctx.user.id)?.close();
+          ctx.json(200, { account: await d.accounts.check(id) });
+        }),
+      ),
+    );
+
+    r.post(
+      /^\/api\/agy\/start$/,
+      safe(async (ctx) => ctx.json(200, await agy.startLogin(d.config.home, ctx.user.id))),
+    );
+
+    r.post(
+      /^\/api\/agy\/code$/,
+      safe(async (ctx) => {
+        const code = (await ctx.body())?.code;
+        if (typeof code !== "string" || !code.trim() || code.length > 2000) return ctx.json(400, { error: "Paste the code Google showed you." });
+        ctx.json(200, await agy.submitCode(d.config.home, ctx.user.id, code));
+      }),
+    );
+
+    r.get(
+      /^\/api\/agy\/status$/,
+      safe(async (ctx) => ctx.json(200, await agy.agyStatus(d.config.home, ctx.user.id))),
+    );
   },
-  async ensureChrome() {
-    throw new Error("Chrome start not implemented yet");
-  },
+
+  agyEnv: (userId) => agy.agyEnv(ready().config.home, userId),
+  agyStatus: (userId) => agy.agyStatus(ready().config.home, userId),
+  ensureChrome: (accountId) => chrome.ensureChrome(ready().config, accountId),
 };
