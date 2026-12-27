@@ -1,0 +1,325 @@
+#!/usr/bin/env node
+// UGC Ad Maker Cloud: the HTTP server on 127.0.0.1 (Caddy in front adds HTTPS). Serves the PWA (studio/cloud/), the JSON
+// API of docs/cloud-plan.md, session-checked media, and B's routes from routes-ext.ts.
+import { randomBytes } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { extname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { inside, readBody, sendFile } from "../server.js";
+import { errText, levels, probe, runAgy, type Log, type Media } from "../ugc-pipeline.js";
+import { Accounts, type MakeWorker } from "./accounts.js";
+import { RateLimit, SESSION_MS, acceptInvite, clientIp, cookieHeader, endSession, ownsBrand, readCookie, sessionUser, userBrands } from "./auth.js";
+import { entitlement, redeem } from "./codes.js";
+import { config as defaultConfig, type Config } from "./config.js";
+import { openDb, type Db } from "./db.js";
+import { JOB_ID, Jobs, UPLOAD_ID, type CloudAgy } from "./jobs.js";
+import { HttpError, type CloudExt, type Handler, type HandlerCtx, type User } from "./types.js";
+
+const STATIC_DIR = fileURLToPath(new URL("../../studio/cloud/", import.meta.url));
+const MAX_UPLOAD = 20 * 1024 * 1024;
+const TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json",
+  ".webmanifest": "application/manifest+json",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+};
+
+// Sniffed from the bytes (the desktop app's rule): phones label photos unreliably, so the browser's type is not trusted.
+const IMAGE_TYPES: { ext: string; magic: (b: Buffer) => boolean }[] = [
+  { ext: ".jpg", magic: (b) => b[0] === 0xff && b[1] === 0xd8 },
+  { ext: ".png", magic: (b) => b.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])) },
+  { ext: ".webp", magic: (b) => b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP" },
+];
+
+const json = (res: ServerResponse, status: number, data: unknown) => {
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+  res.end(JSON.stringify(data));
+};
+
+export interface AppOptions {
+  config?: Config;
+  ext?: CloudExt;
+  makeWorker?: MakeWorker;
+  agy?: CloudAgy;
+  media?: Media;
+  staticDir?: string;
+}
+
+interface Route {
+  method: string;
+  path: RegExp;
+  h: Handler;
+}
+
+export interface App {
+  server: Server;
+  db: Db;
+  accounts: Accounts;
+  jobs: Jobs;
+  config: Config;
+  close(): void;
+}
+
+export async function createApp(o: AppOptions = {}): Promise<App> {
+  const config = o.config ?? defaultConfig;
+  mkdirSync(config.home, { recursive: true });
+  const serverLog = join(config.home, "server.log");
+  const log: Log = (msg) => {
+    try {
+      appendFileSync(serverLog, `${new Date().toISOString()} ${msg}\n`);
+    } catch {
+      // Logging must never break a request.
+    }
+  };
+  const ext = o.ext ?? (await import("./routes-ext.js")).ext;
+  const db = openDb(join(config.home, "db.sqlite"));
+  const accounts = new Accounts(db, config, ext, log, o.makeWorker);
+  const jobs = new Jobs({ db, config, accounts, ext, log, agy: o.agy ?? ((args, cwd, env) => runAgy(args, cwd, log, env)), media: o.media ?? { probe, levels } });
+  const limits = new RateLimit();
+  const STATIC = o.staticDir ?? STATIC_DIR;
+
+  const routes: Route[] = [];
+  const add = (method: string, path: RegExp, h: Handler) => routes.push({ method, path, h });
+  const brandOf = (user: User, raw: string) => {
+    const id = Number(raw);
+    if (!ownsBrand(db, user.id, id)) throw new HttpError(404, "That brand was not found.");
+    return id;
+  };
+  const accountOf = (user: User, raw: string) => {
+    const a = accounts.forUser(user.id, Number(raw));
+    if (!a) throw new HttpError(404, "That account was not found.");
+    return a;
+  };
+
+  add("POST", /^\/api\/logout$/, ({ req, res }) => {
+    endSession(db, readCookie(req));
+    res.setHeader("set-cookie", cookieHeader(req, "", 0));
+    json(res, 200, {});
+  });
+  add("GET", /^\/api\/me$/, async ({ user, json }) => {
+    let agy: { signedIn: boolean; email: string | null } = { signedIn: false, email: null };
+    try {
+      agy = await ext.agyStatus(user.id);
+    } catch (e) {
+      log(`agyStatus: ${errText(e)}`);
+    }
+    json(200, { user, brands: userBrands(db, user.id), entitlement: entitlement(db, user.id), agy });
+  });
+  add("POST", /^\/api\/codes\/redeem$/, async ({ req, user, body, json }) => {
+    if (!limits.hit(`redeem-user:${user.id}`, 5, 60_000) || !limits.hit(`redeem-ip:${clientIp(req)}`, 20, 86_400_000))
+      throw new HttpError(429, "Too many tries. Wait a minute and try again.");
+    const { code } = await body();
+    json(200, { entitlement: redeem(db, user.id, String(code ?? "")) });
+  });
+  add("GET", /^\/api\/brands\/(\d+)\/accounts$/, ({ user, params, json }) => json(200, { accounts: accounts.list(brandOf(user, params[0])) }));
+  add("POST", /^\/api\/brands\/(\d+)\/accounts$/, async ({ user, params, body, json }) => {
+    const brand = brandOf(user, params[0]);
+    const { label } = await body();
+    if (typeof label !== "string" || !label.trim()) throw new HttpError(400, "Please give the account a name, such as its Gmail address.");
+    if (label.trim().length > 100) throw new HttpError(400, "That name is too long (at most 100 characters).");
+    json(200, { account: accounts.add(brand, label.trim()) });
+  });
+  add("DELETE", /^\/api\/accounts\/(\d+)$/, ({ user, params, json }) => {
+    accounts.remove(accountOf(user, params[0]).id);
+    json(200, {});
+  });
+  add("POST", /^\/api\/accounts\/(\d+)\/check$/, async ({ user, params, json }) => json(200, { account: await accounts.check(accountOf(user, params[0]).id) }));
+  add("POST", /^\/api\/upload$/, async ({ req, res, user }) => {
+    const kind = new URL(req.url ?? "/", "http://x").searchParams.get("kind");
+    if (kind !== "product" && kind !== "model") throw new HttpError(400, "Unknown photo type.");
+    const tooBig = "That photo is too big (more than 20 MB). Please use a smaller one.";
+    const declared = Number(req.headers["content-length"] ?? 0);
+    if (declared > MAX_UPLOAD) {
+      // Drained first (when not absurd), so the phone gets the message instead of a reset connection mid-upload.
+      res.setHeader("connection", "close");
+      if (declared <= 3 * MAX_UPLOAD) await new Promise((ok) => req.on("end", ok).on("error", ok).resume());
+      throw new HttpError(413, tooBig);
+    }
+    let body: Buffer;
+    try {
+      body = await readBody(req, MAX_UPLOAD);
+    } catch {
+      throw new HttpError(413, tooBig);
+    }
+    const type = IMAGE_TYPES.find((t) => body.length > 12 && t.magic(body));
+    if (!type) throw new HttpError(415, "Please use a JPG, PNG or WEBP photo. (iPhone HEIC photos are not supported: take a screenshot of the photo, or save it as JPG.)");
+    const id = `${kind}-${randomBytes(12).toString("hex")}${type.ext}`;
+    const dir = join(config.home, "uploads", String(user.id));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, id), body);
+    log(`upload user ${user.id}: ${id} (${body.length} bytes)`);
+    json(res, 200, { path: id, url: `/media/uploads/${id}` });
+  });
+  add("POST", /^\/api\/jobs$/, async ({ user, body, json }) => json(200, { job: await jobs.create(user, await body()) }));
+  add("GET", /^\/api\/jobs$/, ({ user, json }) => json(200, { jobs: jobs.list(user) }));
+  add("GET", /^\/api\/jobs\/([^/]+)$/, ({ user, params, json }) => json(200, { job: jobs.get(user, params[0]) }));
+  add("POST", /^\/api\/jobs\/([^/]+)\/confirm$/, ({ user, params, json }) => json(200, { job: jobs.confirm(user, params[0]) }));
+  add("POST", /^\/api\/jobs\/([^/]+)\/cancel$/, ({ user, params, json }) => json(200, { job: jobs.cancel(user, params[0]) }));
+  // Media: the path is only ever an id matched by a strict pattern and looked up under the session user's own folder.
+  add("GET", /^\/media\/uploads\/([^/]+)$/, ({ req, res, user, params }) => {
+    const file = join(config.home, "uploads", String(user.id), params[0]);
+    if (!UPLOAD_ID.test(params[0]) || !existsSync(file)) throw new HttpError(404, "That file was not found.");
+    res.setHeader("cache-control", "private, no-store");
+    sendFile(req, res, file);
+  });
+  add("GET", /^\/media\/jobs\/([^/]+)\/final\.mp4$/, ({ req, res, user, params }) => {
+    const id = params[0];
+    const job = JOB_ID.test(id) ? jobs.get(user, id) : null; // 404 for anyone else's job
+    const file = join(jobs.dir(id), "final.mp4");
+    if (!job || job.status !== "done" || !existsSync(file)) throw new HttpError(404, "That video was not found.");
+    res.setHeader("cache-control", "private, no-store");
+    sendFile(req, res, file);
+  });
+
+  const extStart = routes.length;
+  ext.registerRoutes({ get: (p, h) => add("GET", p, h), post: (p, h) => add("POST", p, h) }, { db, config, accounts });
+  log(`${routes.length - extStart} extension routes mounted`);
+
+  const serveStatic = (req: IncomingMessage, res: ServerResponse, path: string) => {
+    let rel: string;
+    try {
+      rel = decodeURIComponent(path === "/" ? "/index.html" : path);
+    } catch {
+      return json(res, 400, { error: "Bad address." });
+    }
+    const file = resolve(STATIC, `.${rel}`);
+    if (rel.includes("\0") || !inside(file, STATIC) || !existsSync(file) || !statSync(file).isFile()) {
+      if (path === "/") {
+        res.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
+        return res.end("The app page (studio/cloud/index.html) is missing on the server.");
+      }
+      res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+      return res.end("Not found.");
+    }
+    const name = file.slice(resolve(STATIC).length + 1).replace(/\\/g, "/");
+    res.writeHead(200, {
+      "content-type": TYPES[extname(file).toLowerCase()] ?? "application/octet-stream",
+      "cache-control": name === "index.html" || name === "sw.js" ? "no-cache" : "public, max-age=300",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+    });
+    res.end(req.method === "HEAD" ? undefined : readFileSync(file));
+  };
+
+  const handle = async (req: IncomingMessage, res: ServerResponse) => {
+    const url = new URL(req.url ?? "/", "http://x");
+    const path = url.pathname;
+    const method = req.method ?? "GET";
+    if (method === "GET" && path === "/api/health") return json(res, 200, { name: "ugc-cloud", ok: true });
+    const api = path.startsWith("/api/") || path.startsWith("/media/");
+    if (!api) return method === "GET" || method === "HEAD" ? serveStatic(req, res, path) : json(res, 405, { error: "Not allowed." });
+    // The CSRF guard: a cross-site form or image can never send a custom header.
+    if (method !== "GET" && method !== "HEAD" && req.headers["x-ugc"] !== "1") return json(res, 403, { error: "This request was blocked. Reload the page and try again." });
+
+    if (method === "POST" && path === "/api/invite/accept") {
+      if (!limits.hit(`invite:${clientIp(req)}`, 20, 15 * 60_000)) throw new HttpError(429, "Too many tries. Wait a few minutes and try again.");
+      const { token } = await readJson(req);
+      const ok = acceptInvite(db, String(token ?? ""));
+      if (!ok) throw new HttpError(400, "This invite link is not valid any more. Ask for a new one.");
+      log(`user ${ok.user.id} accepted an invite`);
+      res.setHeader("set-cookie", cookieHeader(req, ok.session, SESSION_MS));
+      return json(res, 200, { user: ok.user });
+    }
+
+    const user = sessionUser(db, readCookie(req));
+    if (!user) return json(res, 401, { error: "You are signed out. Open your invite link again, or ask for a new one." });
+    for (const r of routes) {
+      if (r.method !== method) continue;
+      const m = path.match(r.path);
+      if (!m) continue;
+      let read = false;
+      const ctx: HandlerCtx = {
+        req,
+        res,
+        user,
+        params: m.slice(1),
+        db,
+        json: (status, obj) => json(res, status, obj),
+        body: () => {
+          if (read) throw new Error("The body was already read.");
+          read = true;
+          return readJson(req);
+        },
+      };
+      return await r.h(ctx);
+    }
+    json(res, 404, { error: "Not found." });
+  };
+
+  const server = createServer((req, res) => {
+    handle(req, res).catch((e) => {
+      const status = e instanceof HttpError ? e.status : 500;
+      if (!(e instanceof HttpError)) log(`http error ${req.method} ${req.url}: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+      if (!res.headersSent) json(res, status, { error: e instanceof HttpError ? e.message : "Something went wrong on the server. Try again in a minute." });
+      else res.end();
+    });
+  });
+
+  return {
+    server,
+    db,
+    accounts,
+    jobs,
+    config,
+    close() {
+      server.close();
+      server.closeAllConnections();
+      accounts.closeAll();
+      db.close();
+    },
+  };
+}
+
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  let raw: string;
+  try {
+    raw = (await readBody(req, 64 * 1024)).toString() || "{}";
+  } catch {
+    throw new HttpError(413, "The request was too big.");
+  }
+  try {
+    const v = JSON.parse(raw) as unknown;
+    if (v && typeof v === "object" && !Array.isArray(v)) return v as Record<string, unknown>;
+  } catch {
+    // fall through
+  }
+  throw new HttpError(400, "The request was not understood. Reload the page and try again.");
+}
+
+async function main() {
+  const app = await createApp();
+  const { port, home } = app.config;
+  const failed = await new Promise<Error | null>((ok) => {
+    app.server.once("error", ok);
+    app.server.listen(port, "127.0.0.1", () => ok(null));
+  });
+  if (failed) {
+    console.error(`UGC Ad Maker Cloud could not start on 127.0.0.1:${port}: ${failed.message}`);
+    process.exit(1);
+  }
+  let closing = false;
+  const shutdown = () => {
+    if (closing) return;
+    closing = true;
+    app.accounts.closeAll();
+  };
+  process.on("exit", shutdown);
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
+    process.on(sig, () => {
+      shutdown();
+      process.exit(0);
+    });
+  appendFileSync(join(home, "server.log"), `${new Date().toISOString()} started on 127.0.0.1:${port}\n`);
+  console.log(`UGC Ad Maker Cloud is running on http://127.0.0.1:${port} (home ${home})`);
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
