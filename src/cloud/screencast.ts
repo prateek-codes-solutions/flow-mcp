@@ -4,7 +4,8 @@
 import { randomUUID } from "node:crypto";
 import { chromium, type Browser, type CDPSession, type Page } from "playwright-core";
 
-export const SIGNIN_URL = "https://accounts.google.com/ServiceLogin?continue=https://labs.google/fx/tools/flow";
+// Start at Flow and use its own sign-in button: Google answers 400 to a sign-in link that continues to labs.google.
+export const SIGNIN_URL = "https://labs.google/fx/tools/flow";
 export const VIEW = { width: 430, height: 932 };
 const FRAME_MS = 200; // ~5 fps to the phone
 const GRACE_MS = 90_000; // how long a session survives with nobody watching (phone locked, network blip)
@@ -84,6 +85,7 @@ export class Session {
   private timer: NodeJS.Timeout | null = null;
   private idle: NodeJS.Timeout | null = null;
   closed = false;
+  private sawGoogle = false; // Flow also opens signed out, so its address only counts after Google's sign-in page
 
   constructor(
     readonly accountId: number,
@@ -98,7 +100,7 @@ export class Session {
     return this.page.url();
   }
   state() {
-    return { url: this.url, signedIn: looksSignedIn(this.url) };
+    return { url: this.url, signedIn: this.sawGoogle && looksSignedIn(this.url) };
   }
 
   async begin(url: string) {
@@ -110,7 +112,9 @@ export class Session {
       this.schedule();
     });
     this.page.on("framenavigated", (fr) => {
-      if (fr === this.page.mainFrame()) this.broadcast("state", this.state());
+      if (fr !== this.page.mainFrame()) return;
+      if (new URL(fr.url()).hostname === "accounts.google.com") this.sawGoogle = true;
+      this.broadcast("state", this.state());
     });
     this.page.on("close", () => void this.close());
     this.browser.on("disconnected", () => void this.close());

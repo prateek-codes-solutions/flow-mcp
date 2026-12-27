@@ -136,7 +136,9 @@ export function openSignin(container, accountId, { onDone } = {}) {
         const d = JSON.parse(e.data);
         status.textContent = d.signedIn
           ? "It looks like you're signed in. Tap “I'm signed in” below."
-          : "Sign in on the screen below. Type your email and password with the box under it.";
+          : /\/about/.test(d.url)
+            ? "Tap “Create with Google Flow” on the screen below to start."
+            : "Sign in on the screen below. Type your email and password with the box under it.";
       });
       es.addEventListener("closed", () => {
         stop();

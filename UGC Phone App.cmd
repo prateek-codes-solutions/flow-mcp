@@ -1,0 +1,15 @@
+@echo off
+rem Starts the phone version of UGC Ad Maker on this PC: the ngrok web address, then the app.
+rem Keep this window open while friends use it. Closing it stops the app.
+title UGC Phone App
+cd /d "%~dp0"
+set "UGC_CLOUD_MAX_JOBS=1"
+if not exist dist\cloud\server.js call npm.cmd run build || (pause & exit /b 1)
+if not exist "%USERPROFILE%\.ugc-cloud\public-url.txt" (echo The web address is missing: %USERPROFILE%\.ugc-cloud\public-url.txt & pause & exit /b 1)
+set /p UGC_CLOUD_PUBLIC_URL=<"%USERPROFILE%\.ugc-cloud\public-url.txt"
+tasklist /fi "imagename eq ngrok.exe" | find /i "ngrok.exe" >nul || start "UGC web address" /min ngrok http 8900 --inspect=false
+echo Phone app: %UGC_CLOUD_PUBLIC_URL%
+echo Keep this window and the "UGC web address" window open.
+node dist\cloud\server.js
+echo The app has stopped.
+pause
