@@ -7,7 +7,7 @@ import * as chrome from "./chrome.js";
 import { HttpError, type CloudExt, type Handler } from "./types.js";
 
 type ExtDeps = Parameters<CloudExt["registerRoutes"]>[1];
-import { parseInput, sessionFor, sseEvent, startSession } from "./screencast.js";
+import { pack, parseInput, sessionFor, startSession, viewSize, type Input } from "./screencast.js";
 
 const HEARTBEAT_MS = 15_000;
 let deps: ExtDeps | null = null;
@@ -63,8 +63,9 @@ export const ext: CloudExt = {
       /^\/api\/signin\/(\d+)\/start$/,
       safe(
         forAccount(async (ctx, id) => {
+          const size = viewSize(await ctx.body());
           const { cdpPort } = await chrome.ensureChrome(d.config, id);
-          const s = await startSession(id, ctx.user.id, cdpPort);
+          const s = await startSession(id, ctx.user.id, cdpPort, size);
           ctx.json(200, { sessionId: s.id });
         }),
       ),
@@ -76,27 +77,23 @@ export const ext: CloudExt = {
         forAccount((ctx, id) => {
           const s = mine(id, ctx.user.id);
           if (!s) return ctx.json(404, NO_SESSION);
-          const { req, res } = ctx;
+          const { res } = ctx;
+          // Binary messages (see pack), read with fetch on the phone. base64 in SSE would cost a third more data.
           res.writeHead(200, {
-            "Content-Type": "text/event-stream; charset=utf-8",
-            "Cache-Control": "no-cache, no-transform",
-            Connection: "keep-alive",
+            "Content-Type": "application/octet-stream",
+            "Cache-Control": "no-store, no-transform",
+            "X-Content-Type-Options": "nosniff",
             "X-Accel-Buffering": "no",
           });
-          res.write(": open\n\n");
-          let unsub = () => {};
+          res.write(pack({}));
+          const unsub = s.subscribe({ write: (msg, done) => void (res.writable && res.write(msg, (e) => e || done())), end: () => res.end() });
+          const beat = setInterval(() => res.writable && res.write(pack({})), HEARTBEAT_MS);
           const end = () => {
             clearInterval(beat);
             unsub();
             if (!res.writableEnded) res.end();
           };
-          const beat = setInterval(() => res.write(": ping\n\n"), HEARTBEAT_MS);
-          unsub = s.subscribe((event, data) => {
-            if (res.writableEnded) return;
-            res.write(sseEvent(event, data));
-            if (event === "closed") end();
-          });
-          req.on("close", end);
+          res.on("close", end);
           res.on("error", end);
         }),
       ),
@@ -108,9 +105,12 @@ export const ext: CloudExt = {
         forAccount(async (ctx, id) => {
           const s = mine(id, ctx.user.id);
           if (!s) return ctx.json(404, NO_SESSION);
-          const input = parseInput(await ctx.body());
-          if (typeof input === "string") return ctx.json(400, { error: input });
-          await s.input(input);
+          const { inputs } = await ctx.body();
+          if (!Array.isArray(inputs) || !inputs.length || inputs.length > 50) return ctx.json(400, { error: "Nothing was sent." });
+          const list = inputs.map(parseInput);
+          const bad = list.find((i) => typeof i === "string");
+          if (bad) return ctx.json(400, { error: bad });
+          await s.input(list as Input[]);
           ctx.json(200, {});
         }),
       ),

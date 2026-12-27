@@ -90,9 +90,9 @@ GET  /media/jobs/:id/final.mp4 | /media/uploads/<opaque>   (session-checked; Ran
 GET  /api/health                                  -> {name:"ugc-cloud", ok:true}
 
 -- B --
-POST /api/signin/:accountId/start                 -> {sessionId}  (launches/attaches that account's Chrome, opens accounts.google.com -> labs.google/fx/tools/flow)
-GET  /api/signin/:accountId/frames                SSE: event "frame" data:{jpeg base64, w, h}; event "state" data:{url, signedIn}
-POST /api/signin/:accountId/input  {type:"tap",x,y} | {type:"text",text} | {type:"key",key:"Enter"|"Backspace"|"Tab"} | {type:"scroll",dy} | {type:"back"}
+POST /api/signin/:accountId/start  {w,h}          -> {sessionId}  (launches/attaches that account's Chrome, opens Flow and presses its sign-in button; w,h = the phone area the page will fill)
+GET  /api/signin/:accountId/frames                binary stream read with fetch: [u32 header length][u32 picture length][JSON header][WebP]; header = {phase,error,n,w,h,fields,help,approve,welcome,inner}, or {} as a heartbeat
+POST /api/signin/:accountId/input  {inputs:[...]}  in order: {type:"email",text} | {type:"fill",key,text?,enter?} | {type:"tap",x,y} | {type:"scroll",x,y,dy} | {type:"help"} | {type:"close"}
 POST /api/signin/:accountId/done                  -> {account}   (runs check, closes the screencast; Chrome profile keeps the sign-in)
 POST /api/agy/start                               -> {url}       (spawns `agy login --no-browser` with HOME=agy/<userId>, returns the sign-in URL)
 POST /api/agy/code     {code}                     -> {signedIn, email}
