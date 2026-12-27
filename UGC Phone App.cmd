@@ -9,7 +9,7 @@ set "UGC_CLOUD_SHARED_AGY=1"
 if not exist dist\cloud\server.js call npm.cmd run build || (pause & exit /b 1)
 if not exist "%USERPROFILE%\.ugc-cloud\public-url.txt" (echo The web address is missing: %USERPROFILE%\.ugc-cloud\public-url.txt & pause & exit /b 1)
 set /p UGC_CLOUD_PUBLIC_URL=<"%USERPROFILE%\.ugc-cloud\public-url.txt"
-tasklist /fi "imagename eq ngrok.exe" | find /i "ngrok.exe" >nul || start "UGC web address" /min ngrok http 8900 --inspect=false
+tasklist /fi "imagename eq ngrok.exe" | find /i "ngrok.exe" >nul || start "UGC web address" /min ngrok http 127.0.0.1:8900 --region in --inspect=false
 echo Phone app: %UGC_CLOUD_PUBLIC_URL%
 echo Keep this window and the "UGC web address" window open.
 :run
