@@ -1,0 +1,17 @@
+# UGC Ad Maker Cloud: the virtual screen :99 the account Chromes draw on (they run headful, like on a desktop).
+[Unit]
+Description=UGC Ad Maker Cloud virtual screen (Xvfb :99)
+After=network.target
+
+[Service]
+User=ugc
+Group=ugc
+ExecStart=/usr/bin/Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

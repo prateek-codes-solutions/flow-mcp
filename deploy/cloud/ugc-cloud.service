@@ -1,0 +1,31 @@
+# UGC Ad Maker Cloud: the web app (127.0.0.1:8900, Caddy in front) and the Chromes it starts, all as user ugc.
+[Unit]
+Description=UGC Ad Maker Cloud
+Requires=ugc-xvfb.service
+After=network-online.target ugc-xvfb.service
+Wants=network-online.target
+
+[Service]
+User=ugc
+Group=ugc
+EnvironmentFile=/etc/ugc-cloud.env
+Environment=DISPLAY=:99 NODE_ENV=production
+WorkingDirectory=/opt/ugc-cloud
+ExecStart=/usr/bin/node dist/cloud/server.js
+Restart=always
+RestartSec=5
+LimitNOFILE=65536
+
+# Hardening. The code is read-only; only the data folder is writable.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/ugc-cloud
+ProtectHome=yes
+PrivateTmp=yes
+# Xvfb's socket lives in the real /tmp; X clients also reach it through the abstract socket, so "-" makes it optional.
+BindReadOnlyPaths=-/tmp/.X11-unix
+# Chrome's sandbox needs unprivileged user namespaces (NoNewPrivileges rules out its setuid helper), so no
+# RestrictNamespaces=; and V8 needs writable+executable memory, so no MemoryDenyWriteExecute=.
+
+[Install]
+WantedBy=multi-user.target

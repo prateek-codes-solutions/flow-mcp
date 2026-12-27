@@ -1,0 +1,26 @@
+# UGC Ad Maker Cloud: Caddy in front of the app. setup-ubuntu.sh replaces __DOMAIN__ and writes /etc/caddy/Caddyfile.
+# HTTPS certificates come automatically (Let's Encrypt / ZeroSSL) once the domain's A record points at this server.
+__DOMAIN__ {
+	request_body {
+		max_size 25MB
+	}
+
+	# Compress pages and JSON, but never video (Range requests) or the live sign-in stream (SSE must not be buffered).
+	@compress {
+		not path /media/* /api/signin/*/frames
+		not header Accept *text/event-stream*
+	}
+	encode @compress zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		Content-Security-Policy "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+	}
+
+	reverse_proxy 127.0.0.1:8900 {
+		# Send every byte at once: the sign-in screen streams frames over SSE.
+		flush_interval -1
+	}
+}
