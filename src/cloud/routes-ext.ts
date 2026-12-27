@@ -4,7 +4,7 @@ import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import * as agy from "./agy.js";
 import * as chrome from "./chrome.js";
-import type { CloudExt, Handler } from "./types.js";
+import { HttpError, type CloudExt, type Handler } from "./types.js";
 
 type ExtDeps = Parameters<CloudExt["registerRoutes"]>[1];
 import { parseInput, sessionFor, sseEvent, startSession } from "./screencast.js";
@@ -35,7 +35,7 @@ const safe =
     try {
       await h(ctx);
     } catch (e) {
-      if (!ctx.res.headersSent) ctx.json(500, { error: errText(e) });
+      if (!ctx.res.headersSent) ctx.json(e instanceof HttpError ? e.status : 500, { error: errText(e) });
       else ctx.res.end();
     }
   };
@@ -126,14 +126,21 @@ export const ext: CloudExt = {
       ),
     );
 
+    const owned = () => {
+      if (agy.sharedAgy()) throw new HttpError(403, "You don't need to sign in to Antigravity. The script is written for you.");
+    };
     r.post(
       /^\/api\/agy\/start$/,
-      safe(async (ctx) => ctx.json(200, await agy.startLogin(d.config.home, ctx.user.id))),
+      safe(async (ctx) => {
+        owned();
+        ctx.json(200, await agy.startLogin(d.config.home, ctx.user.id));
+      }),
     );
 
     r.post(
       /^\/api\/agy\/code$/,
       safe(async (ctx) => {
+        owned();
         const code = (await ctx.body())?.code;
         if (typeof code !== "string" || !code.trim() || code.length > 2000) return ctx.json(400, { error: "Paste the code Google showed you." });
         const r = await agy.submitCode(d.config.home, ctx.user.id, code);

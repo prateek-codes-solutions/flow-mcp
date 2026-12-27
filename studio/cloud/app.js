@@ -196,7 +196,7 @@ async function homeView() {
 
 function setupItems() {
   const items = [], need = form.length === 32 ? 2 : 1, have = signedIn().length;
-  if (!me.agy.signedIn) items.push(`<li><span class="ic" aria-hidden="true">1</span><div><b>Sign in to Antigravity</b><p>It writes the script for your ad. Use your own Google account - you only do this once.</p></div><button type="button" class="btn primary small" data-act="agy">Sign in</button></li>`);
+  if (!me.agy.signedIn && !me.agy.shared) items.push(`<li><span class="ic" aria-hidden="true">1</span><div><b>Sign in to Antigravity</b><p>It writes the script for your ad. Use your own Google account - you only do this once.</p></div><button type="button" class="btn primary small" data-act="agy">Sign in</button></li>`);
   if (accounts && have < need) items.push(`<li><span class="ic" aria-hidden="true">${items.length + 1}</span><div><b>${have === 0 ? "Sign in a Google account" : "Sign in a second Google account"}</b><p>${have === 0 ? `Videos are made in Google Flow with a Google account for ${esc(brand().name)}.` : "A 32-second reel needs 2 different Google accounts. You have 1 signed in."}</p></div><a class="btn primary small" href="#accounts">Go to Accounts</a></li>`);
   if (!unlimited() && me.entitlement.adsLeft < 1) items.push(`<li><span class="ic" aria-hidden="true">${items.length + 1}</span><div><b>No ads left</b><p>Enter a code to make more ads. Ask the person who sent you this app for one.</p></div><button type="button" class="btn primary small" data-act="redeem">Enter a code</button></li>`);
   return items;
@@ -226,7 +226,7 @@ function missing() {
   if (!form.productName.trim()) m.push("the product name");
   if (!form.productDescription.trim()) m.push("the product description");
   if (!form.speech.trim()) m.push("what the model should say");
-  if (!me.agy.signedIn) m.push("sign in to Antigravity");
+  if (!me.agy.signedIn) m.push(me.agy.shared ? "the script writer to be available (ask the person who sent you this app)" : "sign in to Antigravity");
   const need = form.length === 32 ? 2 : 1;
   if (!accounts) m.push("your Google accounts to load");
   else if (signedIn().length < need) m.push(need === 2 ? "2 signed-in Google accounts" : "a signed-in Google account");
@@ -330,14 +330,14 @@ async function accountsView() {
       <p class="note" style="margin-bottom:8px">Give it a name you'll recognise, like "Shop Gmail".</p>
       <div class="addrow"><input type="text" id="newLabel" maxlength="40" autocomplete="off" placeholder="Name for this account"><button type="button" class="btn primary" data-act="addAcct">Add a Google account</button></div>
       <p class="err" id="addErr" role="alert"></p>
-    </section>
+    </section>${me.agy.shared ? "" : `
     <section class="card" aria-labelledby="hag">
       <h2 id="hag">Script writing</h2>
       <p class="lede">Antigravity writes the script for your ads, using your own Google account.</p>
       <div class="acct"><div class="who"><b>Antigravity</b>${me.agy.signedIn ? '<span class="badge ok">Signed in ✓</span>' : '<span class="badge">Not signed in</span>'}</div>
       ${me.agy.email ? `<p class="note">${esc(me.agy.email)}</p>` : ""}
       <div class="btns"><button type="button" class="btn ${me.agy.signedIn ? "" : "primary"}" data-act="agy">${me.agy.signedIn ? "Sign in again" : "Sign in"}</button></div></div>
-    </section>`);
+    </section>`}`);
   await loadAccounts();
   renderAccounts();
 }

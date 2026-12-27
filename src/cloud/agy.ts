@@ -10,7 +10,12 @@ const LOGIN_TIMEOUT_MS = 10 * 60_000;
 
 export const agyHome = (home: string, userId: number) => join(home, "agy", String(userId));
 
+// UGC_CLOUD_SHARED_AGY=1: every script is written with the owner's own Antigravity on this machine. Friends then have no
+// Antigravity sign-in at all, so they can neither see the owner's address nor replace the owner's sign-in.
+export const sharedAgy = () => process.env.UGC_CLOUD_SHARED_AGY === "1";
+
 export function agyEnv(home: string, userId: number): Record<string, string> {
+  if (sharedAgy()) return {};
   const dir = agyHome(home, userId);
   return {
     HOME: dir,
@@ -72,9 +77,10 @@ function run(home: string, userId: number, args: string[], timeoutMs: number): P
   });
 }
 
-export async function agyStatus(home: string, userId: number): Promise<{ signedIn: boolean; email: string | null }> {
-  mkdirSync(agyHome(home, userId), { recursive: true });
+export async function agyStatus(home: string, userId: number): Promise<{ signedIn: boolean; email: string | null; shared?: boolean }> {
+  if (!sharedAgy()) mkdirSync(agyHome(home, userId), { recursive: true });
   const r = await run(home, userId, ["login", "--status"], 30_000);
+  if (sharedAgy()) return { signedIn: r.code === 0, email: null, shared: true };
   return r.code === 0 ? { signedIn: true, email: parseEmail(r.out) } : { signedIn: false, email: null };
 }
 

@@ -72,7 +72,7 @@ export interface CloudExt {
   registerRoutes(r: ExtRouter, deps: { db: Db; config: Config; accounts: AccountsApi }): void;
   // Environment laid over process.env when A runs agy for this user (HOME, USERPROFILE, ...).
   agyEnv(userId: number): Record<string, string>;
-  agyStatus(userId: number): Promise<{ signedIn: boolean; email: string | null }>;
+  agyStatus(userId: number): Promise<{ signedIn: boolean; email: string | null; shared?: boolean }>;
   // Makes sure the account's Chrome is running on its CDP port. A calls it before every use of an account; if it throws,
   // A logs it and goes on (flow-mcp then launches Chrome itself).
   ensureChrome(accountId: number): Promise<{ cdpPort: number }>;

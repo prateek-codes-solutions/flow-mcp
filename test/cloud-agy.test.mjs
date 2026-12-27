@@ -34,3 +34,22 @@ test("tapping Submit twice gives one answer and never crashes the server", { ski
   process.off("uncaughtException", on);
   assert.deepEqual(errors, []);
 });
+
+test("with the owner's shared Antigravity, friends get no sign-in of their own", async () => {
+  const { ext } = await import("../dist/cloud/routes-ext.js");
+  process.env.UGC_CLOUD_SHARED_AGY = "1";
+  try {
+    assert.deepEqual(agy.agyEnv("home", 1), {});
+    const posts = [];
+    ext.registerRoutes({ get() {}, post: (path, h) => posts.push([path, h]) }, { config: { home: "." }, accounts: {} });
+    for (const url of ["/api/agy/start", "/api/agy/code"]) {
+      let got;
+      const h = posts.find(([p]) => p.test(url))[1];
+      await h({ res: {}, user: { id: 1 }, body: async () => ({ code: "4/0x" }), json: (status) => (got = status) });
+      assert.equal(got, 403, url);
+    }
+  } finally {
+    delete process.env.UGC_CLOUD_SHARED_AGY;
+  }
+  assert.ok(agy.agyEnv("home", 1).HOME.includes("agy"));
+});

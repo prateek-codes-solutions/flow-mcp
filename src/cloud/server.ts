@@ -122,7 +122,7 @@ export async function createApp(o: AppOptions = {}): Promise<App> {
     json(res, 200, {});
   });
   add("GET", /^\/api\/me$/, async ({ user, json }) => {
-    let agy: { signedIn: boolean; email: string | null } = { signedIn: false, email: null };
+    let agy: { signedIn: boolean; email: string | null; shared?: boolean } = { signedIn: false, email: null };
     try {
       agy = await ext.agyStatus(user.id);
     } catch (e) {

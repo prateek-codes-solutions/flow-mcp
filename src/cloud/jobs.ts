@@ -29,6 +29,7 @@ export interface JobDeps {
 export const UPLOAD_ID = /^(product|model)-[0-9a-f]{24}\.(jpg|png|webp)$/;
 export const JOB_ID = /^[A-Za-z0-9_-]{16}$/;
 const LANGUAGES: Language[] = ["Hinglish", "Hindi", "English"];
+const OWNER_AGY = "The script writer isn't available right now. Ask the person who sent you this app to check it.";
 const AGY_HINT = "If Antigravity is signed out, sign in to it again on the Antigravity card.";
 
 const text = (v: unknown, name: string, max: number): string => {
@@ -173,13 +174,14 @@ export class Jobs {
       modelPhoto: photo(b.modelPhoto, "model"),
     };
     if (!canMakeAd(entitlement(this.d.db, user.id))) throw new HttpError(402, "You have no ads left. Redeem a code to make more.");
-    let agy: { signedIn: boolean };
+    let agy: { signedIn: boolean; shared?: boolean };
     try {
       agy = await this.d.ext.agyStatus(user.id);
     } catch (e) {
       this.d.log(`agyStatus: ${errText(e)}`);
       throw new HttpError(503, "Antigravity isn't answering on the server, so the script can't be written. Try again in a minute.");
     }
+    if (!agy.signedIn && agy.shared) throw new HttpError(503, OWNER_AGY);
     if (!agy.signedIn) throw new HttpError(400, "Sign in to Antigravity first, on the Antigravity card. It writes the script.");
     const choice = this.d.accounts.choose(brandId, length, input.resolution);
     if (!choice.ok) throw new HttpError(400, choice.message);
@@ -214,7 +216,7 @@ export class Jobs {
         clipCount: input.length === 32 ? 4 : 2,
         log: (m) => this.log(id, m),
         step: (s) => this.progress(id, "writing", null, s),
-        signInHint: AGY_HINT,
+        signInHint: Object.keys(env).length ? AGY_HINT : OWNER_AGY,
       });
       if (this.row(id)?.status !== "active") return; // cancelled while writing
       const choice = this.d.accounts.choose(brandId, input.length, input.resolution);
