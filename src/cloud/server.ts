@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // UGC Ad Maker Cloud: the HTTP server on 127.0.0.1 (Caddy in front adds HTTPS). Serves the PWA (studio/cloud/), the JSON
 // API of docs/cloud-plan.md, session-checked media, and B's routes from routes-ext.ts.
-import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -86,6 +87,21 @@ export async function createApp(o: AppOptions = {}): Promise<App> {
   const jobs = new Jobs({ db, config, accounts, ext, log, agy: o.agy ?? ((args, cwd, env) => runAgy(args, cwd, log, env)), media: o.media ?? { probe, levels } });
   const limits = new RateLimit();
   const STATIC = o.staticDir ?? STATIC_DIR;
+  // sw.js is served with VERSION set to a hash of the whole app folder, taken at start-up: every release that changes a
+  // file gets a new service worker and a fresh shell cache, with nobody bumping a number by hand.
+  const shellHash = (() => {
+    const h = createHash("sha256");
+    const walk = (dir: string) => {
+      if (!existsSync(dir)) return;
+      for (const e of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        const f = join(dir, e.name);
+        if (e.isDirectory()) walk(f);
+        else if (e.isFile()) h.update(f.slice(resolve(STATIC).length)).update(readFileSync(f));
+      }
+    };
+    walk(resolve(STATIC));
+    return h.digest("hex").slice(0, 12);
+  })();
 
   const routes: Route[] = [];
   const add = (method: string, path: RegExp, h: Handler) => routes.push({ method, path, h });
@@ -180,6 +196,7 @@ export async function createApp(o: AppOptions = {}): Promise<App> {
     sendFile(req, res, file);
   });
 
+  // B's ext needs registerRoutes before agyEnv/agyStatus/ensureChrome work; nothing calls those before a request comes in.
   const extStart = routes.length;
   ext.registerRoutes({ get: (p, h) => add("GET", p, h), post: (p, h) => add("POST", p, h) }, { db, config, accounts });
   log(`${routes.length - extStart} extension routes mounted`);
@@ -207,7 +224,8 @@ export async function createApp(o: AppOptions = {}): Promise<App> {
       "x-content-type-options": "nosniff",
       "referrer-policy": "no-referrer",
     });
-    res.end(req.method === "HEAD" ? undefined : readFileSync(file));
+    const body = name === "sw.js" ? readFileSync(file, "utf8").replace(/const VERSION = "[^"]*"/, `const VERSION = "ugc-shell-${shellHash}"`) : readFileSync(file);
+    res.end(req.method === "HEAD" ? undefined : body);
   };
 
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
@@ -264,6 +282,16 @@ export async function createApp(o: AppOptions = {}): Promise<App> {
     });
   });
 
+  // Keep-awake lease for hosts that pause idle machines: run only while a job is working.
+  const keepalive = config.keepalive
+    ? setInterval(() => {
+        if (!jobs.working) return;
+        const [cmd, ...args] = config.keepalive!;
+        execFile(cmd, args, { timeout: 30_000, windowsHide: true }, (e) => e && log(`keepalive command failed: ${errText(e)}`));
+      }, 60_000)
+    : null;
+  keepalive?.unref();
+
   return {
     server,
     db,
@@ -271,6 +299,7 @@ export async function createApp(o: AppOptions = {}): Promise<App> {
     jobs,
     config,
     close() {
+      if (keepalive) clearInterval(keepalive);
       server.close();
       server.closeAllConnections();
       accounts.closeAll();

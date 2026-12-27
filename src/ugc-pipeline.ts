@@ -157,13 +157,41 @@ export class McpWorker implements Worker {
   }
 }
 
+// A time limit for a wait loop. Normally plain wall-clock time. pauseSafe (the cloud server, whose VM can be paused and
+// resumed with memory kept) counts at most 90 s per round, so a clock that jumps across a pause never fails a job, and a
+// flow_wait that fails (a timer that fired across the pause, a dead pipe) is asked again up to 3 times: waiting is free,
+// unlike generating, which is never retried.
+export function waitBudget(ms: number, pauseSafe = false) {
+  const start = Date.now();
+  let used = 0;
+  let last = start;
+  return {
+    over(): boolean {
+      const now = Date.now();
+      used += pauseSafe ? Math.min(Math.max(0, now - last), 90_000) : now - last;
+      last = now;
+      return used > ms;
+    },
+  };
+}
+
+export async function waitCall(w: Worker, args: object, pauseSafe = false): Promise<Obj> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await w.call("flow_wait", args);
+    } catch (e) {
+      if (!pauseSafe || attempt >= 3 || !/did not answer|timed? ?out|closed|ECONNRESET|EPIPE/i.test(errText(e))) throw e;
+    }
+  }
+}
+
 // Tools that answer still_working (new project, assemble) carry on in the worker; flow_wait collects the answer.
-export async function patient(w: Worker, tool: string, args: object): Promise<Obj> {
+export async function patient(w: Worker, tool: string, args: object, pauseSafe = false): Promise<Obj> {
   let r = await w.call(tool, args);
-  const deadline = Date.now() + 15 * 60_000;
+  const budget = waitBudget(15 * 60_000, pauseSafe);
   while (r?.still_working) {
-    if (Date.now() > deadline) throw new Error(`${tool} took longer than 15 minutes.`);
-    const t = await w.call("flow_wait", { job_ids: [r.task_id], timeout_seconds: 40 });
+    if (budget.over()) throw new Error(`${tool} took longer than 15 minutes.`);
+    const t = await waitCall(w, { job_ids: [r.task_id], timeout_seconds: 40 }, pauseSafe);
     if (!t.finished) continue;
     const task = t.tasks?.[0] ?? {};
     if (task.status === "done") return (task.result ?? {}) as Obj;
@@ -324,6 +352,7 @@ export async function makeClip(
     clip: { n: number; seconds: number };
     dest: string;
     log: Log;
+    pauseSafe?: boolean;
   },
   onWait: (job: Obj, pct: number | null) => void,
 ): Promise<{ credits: number }> {
@@ -348,14 +377,14 @@ export async function makeClip(
   const id = queued.jobs?.[0]?.id as string | undefined;
   if (!id) throw new Error("Flow did not accept the clip (no job was queued)");
   o.log(`clip ${c.n} queued as job ${id}`);
-  const deadline = Date.now() + CLIP_DEADLINE_MS;
+  const budget = waitBudget(CLIP_DEADLINE_MS, o.pauseSafe);
   let job: Obj | undefined;
   for (;;) {
-    const r = await w.call("flow_wait", { job_ids: [id], timeout_seconds: 40 });
+    const r = await waitCall(w, { job_ids: [id], timeout_seconds: 40 }, o.pauseSafe);
     job = (r.jobs as Obj[] | undefined)?.find((j) => j.id === id);
     if (!job) throw new Error("Flow lost track of the clip");
     if (r.finished || !["queued", "running"].includes(job.status)) break;
-    if (Date.now() > deadline) throw new Error(`Clip ${c.n} took longer than ${CLIP_DEADLINE_MS / 60_000} minutes`);
+    if (budget.over()) throw new Error(`Clip ${c.n} took longer than ${CLIP_DEADLINE_MS / 60_000} minutes`);
     const pct = Number(String(job.progress ?? "").match(/(\d+)%/)?.[1] ?? NaN);
     onWait(job, Number.isFinite(pct) ? pct : null);
   }
@@ -375,7 +404,7 @@ export async function makeClip(
 export async function joinClips(
   m: Media,
   w: Worker,
-  o: { dir: string; project: string; clips: string[]; names: number[]; account: number | null; savedNote: string; log: Log; step: (s: string) => void },
+  o: { dir: string; project: string; clips: string[]; names: number[]; account: number | null; savedNote: string; log: Log; step: (s: string) => void; pauseSafe?: boolean },
 ): Promise<{ final: string; seconds: number }> {
   const { dir, clips, log } = o;
   o.step("Trimming the quiet bits between the clips");
@@ -391,7 +420,7 @@ export async function joinClips(
   const expected = expectedSeconds(trims);
   log(`speech ${JSON.stringify(windows)} trims ${JSON.stringify(trims)} expected ${expected} s`);
   o.step("Joining the clips into one video");
-  const r = await patient(w, "flow_assemble", { project: o.project, clips, trims, transition: TRANSITION, loudness: -14, output_name: "final" });
+  const r = await patient(w, "flow_assemble", { project: o.project, clips, trims, transition: TRANSITION, loudness: -14, output_name: "final" }, o.pauseSafe);
   const out = r.output as string | undefined;
   if (!out || !existsSync(out)) throw new Error("Joining the clips did not produce a video");
   const final = join(dir, "final.mp4");

@@ -63,6 +63,9 @@ export interface AccountsApi {
   // FLOW_MCP_CDP_PORT, FLOW_MCP_PORT, FLOW_MCP_OUTPUT, DISPLAY. Chrome started by B must use the same profile and port.
   env(accountId: number): Record<string, string>;
   isBusy(accountId: number): boolean;
+  // The account's brand id, or null when there is no such account.
+  brandOf(accountId: number): number | null;
+  userCanUseBrand(userId: number, brandId: number): boolean;
 }
 
 export interface CloudExt {

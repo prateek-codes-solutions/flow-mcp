@@ -172,6 +172,11 @@ describe("jobs end to end (fake Flow, real trims and join)", () => {
     assert.deepEqual(t.flow.calls.filter((c) => c[1] === "flow_generate").map((c) => c[0]), [ids[0], ids[0], ids[1], ids[1]]);
     assert.deepEqual(t.flow.calls.filter((c) => c[1] === "flow_new_project").map((c) => c[0]), [ids[0], ids[1]]);
     assert.equal(done.creditsUsed, 32);
+    assert.match(readFileSync(join(t.home, "jobs", id, "log.txt"), "utf8"), /switching clip 3: Switching to b for clips 3-4/);
+    assert.equal(t.app.accounts.brandOf(ids[1]), brand);
+    assert.equal(t.app.accounts.brandOf(99999), null);
+    assert.equal(t.app.accounts.userCanUseBrand(me.id, brand), true);
+    assert.equal(t.app.accounts.userCanUseBrand(me.id + 1, brand), false);
   });
 
   test("days pass: confirm charges nothing", async () => {
@@ -222,6 +227,7 @@ describe("STOP RULE and refunds", () => {
     assert.ok(!tools.includes("flow_retry") && !tools.includes("flow_assemble"));
     assert.deepEqual(t.flow.calls.at(-1).slice(0, 2), [ids[0], "flow_wait"], "nothing was called after the failure");
     assert.equal(end.creditsUsed, 10);
+    assert.equal(end.refunded, false);
     assert.equal(ads(t, me.id).ads_left, 0, "not given back: clip 1 spent credits");
     assert.match(t.app.accounts.get(ids[0]).message, /paused this account for unusual activity/);
     assert.equal(t.app.accounts.isBusy(ids[0]), false);
@@ -236,6 +242,7 @@ describe("STOP RULE and refunds", () => {
     const end = await until(me, id, (j) => j.status !== "active", "failed");
     assert.equal(end.status, "failed");
     assert.match(end.error, /given back/);
+    assert.equal(end.refunded, true);
     assert.equal(ads(t, me.id).ads_left, 1);
     assert.equal(t.app.db.prepare("SELECT charged FROM jobs WHERE id = ?").get(id).charged, 0);
   });
@@ -311,6 +318,30 @@ describe("queue", () => {
     release();
     assert.equal((await until(me, first, (j) => j.status !== "active", "first done")).status, "done");
     assert.equal((await until(me, second, (j) => j.status !== "active", "second done")).status, "done");
+  });
+});
+
+describe("paused and resumed server", () => {
+  test("a clock jump does not use up a wait's time limit; a failed flow_wait is asked again (pauseSafe only)", async () => {
+    const { waitBudget, waitCall } = await import("../dist/ugc-pipeline.js");
+    const real = Date.now;
+    let now = real();
+    Date.now = () => now;
+    try {
+      const safe = waitBudget(20 * 60_000, true);
+      const plain = waitBudget(20 * 60_000);
+      now += 60 * 60_000; // a one-hour pause
+      assert.equal(safe.over(), false);
+      assert.equal(plain.over(), true, "the desktop keeps plain wall-clock limits");
+    } finally {
+      Date.now = real;
+    }
+    let fails = 2;
+    const w = { call: async () => (fails-- > 0 ? Promise.reject(new Error("The Flow helper did not answer flow_wait: Request timed out")) : { finished: true }) };
+    assert.deepEqual(await waitCall(w, {}, true), { finished: true });
+    fails = 1;
+    await assert.rejects(waitCall(w, {}), /did not answer/);
+    await assert.rejects(waitCall({ call: async () => Promise.reject(new Error("Flow said no")) }, {}, true), /Flow said no/);
   });
 });
 

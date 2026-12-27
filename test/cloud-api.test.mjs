@@ -254,14 +254,17 @@ describe("static app shell", () => {
   test("content types, no-cache for index.html and sw.js, nothing outside the folder", async () => {
     const dir = join(scratch, "static");
     mkdirSync(dir, { recursive: true });
-    for (const f of ["index.html", "sw.js", "app.js", "manifest.webmanifest", "app.css"]) writeFileSync(join(dir, f), f);
+    for (const f of ["index.html", "app.js", "manifest.webmanifest", "app.css"]) writeFileSync(join(dir, f), f);
+    writeFileSync(join(dir, "sw.js"), 'const VERSION = "ugc-shell-v1";\nself.x = VERSION;\n');
     const t = await start({ staticDir: dir });
     const get = (p) => fetch(`${t.base}${p}`);
     const index = await get("/");
     assert.equal(index.headers.get("content-type"), "text/html; charset=utf-8");
     assert.equal(index.headers.get("cache-control"), "no-cache");
     assert.equal(await index.text(), "index.html");
-    assert.equal((await get("/sw.js")).headers.get("cache-control"), "no-cache");
+    const sw = await get("/sw.js");
+    assert.equal(sw.headers.get("cache-control"), "no-cache");
+    assert.match(await sw.text(), /^const VERSION = "ugc-shell-[0-9a-f]{12}";\nself\.x = VERSION;\n$/, "VERSION is the app folder's hash");
     assert.equal((await get("/app.js")).headers.get("content-type"), "text/javascript; charset=utf-8");
     assert.equal((await get("/app.js")).headers.get("cache-control"), "public, max-age=300");
     assert.equal((await get("/manifest.webmanifest")).headers.get("content-type"), "application/manifest+json");

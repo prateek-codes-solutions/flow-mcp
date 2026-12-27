@@ -55,6 +55,8 @@ export class Accounts implements AccountsApi {
   }
 
   isBusy = (id: number) => this.busy.has(id);
+  brandOf = (id: number): number | null => (this.row(id) ? Number(this.row(id)!.brand_id) : null);
+  userCanUseBrand = (userId: number, brandId: number) => Boolean(one(this.db, "SELECT 1 FROM user_brands WHERE user_id = ? AND brand_id = ?", userId, brandId));
 
   private row = (id: number) => one(this.db, "SELECT * FROM accounts WHERE id = ?", id);
 

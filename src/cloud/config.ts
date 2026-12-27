@@ -10,6 +10,8 @@ export interface Config {
   cdpBase: number;
   httpBase: number;
   display: string;
+  // UGC_CLOUD_KEEPALIVE_CMD: a program and its arguments (split on spaces, no shell), run every 60 s while a job works.
+  keepalive: string[] | null;
 }
 
 const num = (v: string | undefined, d: number) => (v && Number.isFinite(Number(v)) ? Number(v) : d);
@@ -25,6 +27,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     cdpBase: num(env.UGC_CLOUD_CDP_BASE, 9400),
     httpBase: num(env.UGC_CLOUD_HTTP_BASE, 9600),
     display: env.DISPLAY ?? ":99",
+    keepalive: env.UGC_CLOUD_KEEPALIVE_CMD?.trim() ? env.UGC_CLOUD_KEEPALIVE_CMD.trim().split(/\s+/) : null,
   };
 }
 

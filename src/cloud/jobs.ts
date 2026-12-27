@@ -50,6 +50,7 @@ interface Input {
 
 export class Jobs {
   private running = new Map<string, { cancel: boolean }>();
+  private writing = new Set<string>();
 
   constructor(private d: JobDeps) {
     this.recover();
@@ -94,6 +95,7 @@ export class Jobs {
       creditsUsed: Number(r.credits_used),
       progress: r.progress ? JSON.parse(r.progress) : null,
       cancelling: this.running.get(String(r.id))?.cancel === true,
+      refunded: r.refunded === 1,
       error: r.error ?? null,
       result,
       created: Number(r.created),
@@ -121,10 +123,11 @@ export class Jobs {
       const note = refund ? " Your ad was given back, so it does not count." : "";
       run(
         this.d.db,
-        "UPDATE jobs SET status = ?, phase = ?, charged = ?, error = ?, result = ?, progress = ?, updated = ? WHERE id = ?",
+        "UPDATE jobs SET status = ?, phase = ?, charged = ?, refunded = ?, error = ?, result = ?, progress = ?, updated = ? WHERE id = ?",
         status,
         status,
         refund ? 0 : r.charged,
+        refund ? 1 : 0,
         fields.error ? fields.error + note : null,
         fields.result ?? null,
         JSON.stringify({ clip: null, of: r.plan ? JSON.parse(r.plan).length : null, message: fields.message + (fields.error ? "" : note) }),
@@ -204,7 +207,8 @@ export class Jobs {
       now,
     );
     this.log(id, `created by user ${user.id}: ${JSON.stringify(input)}`);
-    void this.write(id, user.id, brandId, input);
+    this.writing.add(id);
+    void this.write(id, user.id, brandId, input).finally(() => this.writing.delete(id));
     return this.view(this.row(id)!);
   }
 
@@ -305,5 +309,10 @@ export class Jobs {
 
   get active(): number {
     return this.running.size;
+  }
+
+  // Jobs that are doing something right now (agy writing, or generating), not waiting for the user.
+  get working(): number {
+    return this.running.size + this.writing.size;
   }
 }

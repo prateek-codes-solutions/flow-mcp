@@ -20,7 +20,7 @@ const MIGRATIONS = [
    CREATE TABLE entitlements(user_id INTEGER PRIMARY KEY, ads_left INTEGER NOT NULL DEFAULT 0, until INTEGER NOT NULL DEFAULT 0);
    CREATE TABLE jobs(id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, brand_id INTEGER NOT NULL, status TEXT NOT NULL, phase TEXT NOT NULL,
      input TEXT NOT NULL, plan TEXT NULL, script TEXT NULL, accounts TEXT NULL, credits_used INTEGER NOT NULL DEFAULT 0,
-     charged INTEGER NOT NULL DEFAULT 0, result TEXT NULL, error TEXT NULL, progress TEXT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL);
+     charged INTEGER NOT NULL DEFAULT 0, refunded INTEGER NOT NULL DEFAULT 0, result TEXT NULL, error TEXT NULL, progress TEXT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL);
    CREATE INDEX jobs_user ON jobs(user_id, created);
    CREATE INDEX jobs_status ON jobs(status);`,
 ];

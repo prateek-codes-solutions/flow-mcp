@@ -8,7 +8,7 @@ import type { PlanRow } from "./accounts.js";
 
 export class Cancelled extends Error {}
 
-export type Phase = "writing" | "confirm" | "queued" | "clip" | "joining" | "done" | "failed" | "cancelled";
+export type Phase = "writing" | "confirm" | "queued" | "switching" | "clip" | "joining" | "done" | "failed" | "cancelled";
 
 export interface GenerateOptions {
   jobId: string;
@@ -47,7 +47,7 @@ export async function generate(o: GenerateOptions): Promise<{ final: string; sec
       o.progress("queued", null, `Opening Flow on ${p.accountLabel}`);
       await o.ready(p.accountId);
       const w = o.worker(p.accountId);
-      await patient(w, "flow_new_project", { title: `UGC ${o.jobId}` });
+      await patient(w, "flow_new_project", { title: `UGC ${o.jobId}` }, true);
       o.progress("queued", null, `Checking ${p.accountLabel}'s credits`);
       const flow = (await w.call("flow_status", {})).flow as Obj | undefined;
       if (!flow?.signedIn) {
@@ -67,8 +67,10 @@ export async function generate(o: GenerateOptions): Promise<{ final: string; sec
       checkCancel();
       at(c, c.clip);
       const label = `Making clip ${c.clip} of ${plan.length} on ${c.accountLabel}`;
-      const switching = i > 0 && plan[i - 1].accountId !== c.accountId;
-      o.progress("clip", c.clip, switching ? `Switching to ${c.accountLabel} for the rest of the clips` : label);
+      // Phase "switching" (progress.clip = the next clip) until that account's first clip is actually under way.
+      let switching = i > 0 && plan[i - 1].accountId !== c.accountId;
+      o.progress(switching ? "switching" : "clip", c.clip, switching ? `Switching to ${c.accountLabel} for clips ${c.clip}-${plan.at(-1)!.clip}` : label);
+      await o.ready(c.accountId); // Chrome may have gone since the check (a paused and resumed server, a crash)
       const { credits } = await makeClip(
         o.worker(c.accountId),
         {
@@ -82,13 +84,13 @@ export async function generate(o: GenerateOptions): Promise<{ final: string; sec
           clip: { n: c.clip, seconds: c.seconds },
           dest: join(o.dir, `scene-${pad(c.clip)}.mp4`),
           log: (m) => o.log(`${m} (account ${c.accountId})`),
+          pauseSafe: true,
         },
-        (job, pct) =>
-          o.progress(
-            "clip",
-            c.clip,
-            job.status === "queued" ? `${label}: waiting a moment before starting` : pct !== null ? `${label} (${pct}%)` : `${label}${job.progress ? ` (${job.progress})` : ""}`,
-          ),
+        (job, pct) => {
+          if (job.status === "running") switching = false;
+          if (switching) return;
+          o.progress("clip", c.clip, job.status === "queued" ? `${label}: waiting a moment before starting` : pct !== null ? `${label} (${pct}%)` : `${label}${job.progress ? ` (${job.progress})` : ""}`);
+        },
       );
       o.spent(credits);
     }
@@ -103,6 +105,7 @@ export async function generate(o: GenerateOptions): Promise<{ final: string; sec
       names: plan.map((c) => c.clip),
       account: plan[0].accountId,
       savedNote: "",
+      pauseSafe: true,
       log: o.log,
       step: (s) => o.progress("joining", null, s),
     });
