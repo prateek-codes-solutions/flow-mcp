@@ -335,6 +335,16 @@ async function main() {
     console.error(`UGC Ad Maker Cloud could not start on 127.0.0.1:${port}: ${failed.message}`);
     process.exit(1);
   }
+  const note = (what: string, e: unknown) => {
+    const line = `${new Date().toISOString()} ${what}: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}\n`;
+    console.error(line);
+    appendFileSync(join(home, "server.log"), line);
+  };
+  process.on("unhandledRejection", (e) => note("unhandled rejection (still running)", e));
+  process.on("uncaughtException", (e) => {
+    note("CRASH", e);
+    process.exit(1); // the start file or systemd starts it again
+  });
   let closing = false;
   const shutdown = () => {
     if (closing) return;

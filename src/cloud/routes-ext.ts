@@ -1,5 +1,7 @@
 // B's routes, mounted by A's server: remote Google sign-in (/api/signin/*) and each friend's Antigravity sign-in
 // (/api/agy/*). A calls ext.registerRoutes once at start-up; agyEnv/agyStatus/ensureChrome need it called first.
+import { appendFileSync } from "node:fs";
+import { join } from "node:path";
 import * as agy from "./agy.js";
 import * as chrome from "./chrome.js";
 import type { CloudExt, Handler } from "./types.js";
@@ -134,7 +136,9 @@ export const ext: CloudExt = {
       safe(async (ctx) => {
         const code = (await ctx.body())?.code;
         if (typeof code !== "string" || !code.trim() || code.length > 2000) return ctx.json(400, { error: "Paste the code Google showed you." });
-        ctx.json(200, await agy.submitCode(d.config.home, ctx.user.id, code));
+        const r = await agy.submitCode(d.config.home, ctx.user.id, code);
+        appendFileSync(join(d.config.home, "server.log"), `${new Date().toISOString()} user ${ctx.user.id} antigravity code: ${r.signedIn ? "signed in" : r.reason}\n`);
+        ctx.json(200, r);
       }),
     );
 

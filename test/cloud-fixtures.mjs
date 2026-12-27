@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const { createApp } = await import("../dist/cloud/server.js");
+(await import("../dist/cloud/accounts.js")).Accounts.confirmMs = 0;
 const { loadConfig } = await import("../dist/cloud/config.js");
 const { createUser, createInvite } = await import("../dist/cloud/auth.js");
 const { assemble } = await import("../dist/assemble.js");

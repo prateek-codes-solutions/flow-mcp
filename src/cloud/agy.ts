@@ -83,7 +83,9 @@ interface Pending {
   url: string;
   out: string;
   exited: Promise<number | null>;
+  submitting?: Promise<CodeResult>;
 }
+type CodeResult = { signedIn: boolean; email: string | null; reason?: string };
 const pending = new Map<number, Pending>(); // userId -> the one waiting `agy login --no-browser`
 
 // Starts `agy login --no-browser` for this friend and returns the link it prints. The process waits for the code;
@@ -99,6 +101,7 @@ export function startLogin(home: string, userId: number): Promise<{ url: string 
     out: "",
     exited: new Promise((r) => child.on("close", r)),
   };
+  child.stdin!.on("error", () => {}); // agy may quit just as the code is written; unhandled, that EPIPE stops the whole server
   const killer = setTimeout(() => child.kill(), LOGIN_TIMEOUT_MS);
   void entry.exited.then(() => {
     clearTimeout(killer);
@@ -131,13 +134,33 @@ export function startLogin(home: string, userId: number): Promise<{ url: string 
 }
 
 // Gives the code the friend copied from Google to the waiting `agy login`, then reports whether they are signed in.
-export async function submitCode(home: string, userId: number, code: string): Promise<{ signedIn: boolean; email: string | null }> {
+// A second tap while the first is still being checked gets the first one's answer: a code works only once.
+export async function submitCode(home: string, userId: number, code: string): Promise<CodeResult> {
   const p = pending.get(userId);
-  if (!p || p.child.exitCode !== null) throw new Error("The sign-in link has expired. Tap Get sign-in link again.");
-  p.child.stdin!.write(`${code.replace(/[\r\n]/g, "").trim()}\n`);
-  const done = await Promise.race([p.exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 60_000))]);
+  if (!p || p.child.exitCode !== null || p.child.signalCode !== null) return { signedIn: false, email: null, reason: "expired" };
+  return (p.submitting ??= send(p, home, userId, code));
+}
+
+// A code copied out of the address bar is URL-encoded ("4%2F0A..."); agy wants it plain. A full link is passed as it is.
+export function cleanCode(code: string): string {
+  const c = code.replace(/\s+/g, "");
+  if (!/%2f/i.test(c) || c.includes("://")) return c;
+  try {
+    return decodeURIComponent(c);
+  } catch {
+    return c;
+  }
+}
+
+async function send(p: Pending, home: string, userId: number, code: string): Promise<CodeResult> {
+  const mark = p.out.length;
+  p.child.stdin!.write(`${cleanCode(code)}\n`);
+  const done = await Promise.race([p.exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 60_000).unref())]);
   if (!done) p.child.kill();
-  return agyStatus(home, userId);
+  const s = await agyStatus(home, userId);
+  if (s.signedIn) return s;
+  // Only Google's own error word (e.g. invalid_grant) is kept: never the code or the link.
+  return { ...s, reason: !done ? "timeout" : (/"(invalid_[a-z]+|access_denied)"/.exec(p.out.slice(mark))?.[1] ?? "unknown") };
 }
 
 export const loginPending = (userId: number) => {

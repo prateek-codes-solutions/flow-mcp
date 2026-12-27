@@ -36,6 +36,9 @@ export class Accounts implements AccountsApi {
   readonly busy = new Set<number>();
   private workers = new Map<number, Worker & { close?(): void }>();
 
+  // Flow shows its signed-in address for a moment before it moves a signed-out visitor to /about, so "signed in" must hold.
+  static confirmMs = 5_000;
+
   constructor(
     private db: Db,
     private config: Config,
@@ -138,7 +141,12 @@ export class Accounts implements AccountsApi {
     if (this.isBusy(id)) throw new HttpError(409, "This account is making an ad right now. Check it again when the ad is finished.");
     await this.ready(id);
     try {
-      const flow = ((await this.worker(id).call("flow_status", { detailed: false })).flow ?? {}) as Record<string, unknown>;
+      const status = async () => ((await this.worker(id).call("flow_status", { detailed: false })).flow ?? {}) as Record<string, unknown>;
+      let flow = await status();
+      if (flow.signedIn === true) {
+        await new Promise((r) => setTimeout(r, Accounts.confirmMs));
+        flow = await status();
+      }
       const signedIn = flow.signedIn === true;
       this.update(id, {
         signedIn,

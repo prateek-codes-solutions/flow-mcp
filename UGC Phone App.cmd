@@ -10,6 +10,8 @@ set /p UGC_CLOUD_PUBLIC_URL=<"%USERPROFILE%\.ugc-cloud\public-url.txt"
 tasklist /fi "imagename eq ngrok.exe" | find /i "ngrok.exe" >nul || start "UGC web address" /min ngrok http 8900 --inspect=false
 echo Phone app: %UGC_CLOUD_PUBLIC_URL%
 echo Keep this window and the "UGC web address" window open.
+:run
 node dist\cloud\server.js
-echo The app has stopped.
-pause
+echo %date% %time% The app stopped. Starting it again in 5 seconds. Close this window to stop it for good.
+timeout /t 5 /nobreak >nul
+goto run

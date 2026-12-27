@@ -194,13 +194,16 @@ export function openAgySignin(container, { onDone } = {}) {
     "Get sign-in link",
   );
 
+  const submit = el("button", { type: "submit", class: "btn" }, "Submit");
   const form = el(
     "form",
     {
       style: "display:flex;gap:8px;margin-top:12px",
       onsubmit: async (e) => {
         e.preventDefault();
+        if (submit.disabled) return;
         if (!code.value.trim()) return (err.textContent = "Paste the code Google showed you.");
+        submit.disabled = true;
         err.textContent = "";
         status.textContent = "Signing you in…";
         try {
@@ -211,16 +214,20 @@ export function openAgySignin(container, { onDone } = {}) {
             onDone && onDone(r);
           } else {
             status.textContent = "";
-            err.textContent = "That code didn't work. Tap Get sign-in link and try again.";
+            err.textContent = r.reason === "expired"
+              ? "That sign-in link has expired. Tap Get sign-in link to get a new one, then paste the new code."
+              : "That code didn't work. Each code works only once, and only for the newest link. Tap Get sign-in link and paste the new code.";
           }
         } catch (e2) {
           status.textContent = "";
           err.textContent = e2.message;
+        } finally {
+          submit.disabled = false;
         }
       },
     },
     code,
-    el("button", { type: "submit", class: "btn" }, "Submit"),
+    submit,
   );
 
   const show = (s) =>
