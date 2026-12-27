@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <clipPath id="card"><rect x="146" y="91" width="220" height="330" rx="34"/></clipPath>
+    <pattern id="stripe" width="36" height="36" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+      <rect width="36" height="36" fill="#f6f0e6"/><rect width="18" height="36" fill="#211b15"/>
+    </pattern>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="#c4451a"/>
+  <g clip-path="url(#card)">
+    <rect x="146" y="91" width="220" height="330" fill="#f6f0e6"/>
+    <rect x="146" y="91" width="220" height="34" fill="url(#stripe)"/>
+  </g>
+  <path d="M222 205 L318 256 L222 307 Z" fill="#c4451a" stroke="#c4451a" stroke-width="14" stroke-linejoin="round"/>
+  <rect x="190" y="360" width="132" height="14" rx="7" fill="#e4d8c6"/>
+</svg>
