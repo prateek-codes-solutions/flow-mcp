@@ -2,52 +2,116 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-const { toPageCoords, jpegSize, sseEvent, parseInput, looksSignedIn } = await import("../dist/cloud/screencast.js");
+const { Session, pack, parseInput, looksSignedIn, onGoogle, viewSize } = await import("../dist/cloud/screencast.js");
 const { parseLoginUrl, parseEmail, agyEnv } = await import("../dist/cloud/agy.js");
 const { canUseAccount, ext } = await import("../dist/cloud/routes-ext.js");
 const { chromeArgs, profileDir } = await import("../dist/cloud/chrome.js");
 
-const meta = { offsetTop: 0, pageScaleFactor: 1, deviceWidth: 430, deviceHeight: 932 };
+const unpack = (m) => {
+  const n = m.readUInt32BE(0);
+  assert.equal(m.length, 8 + n + m.readUInt32BE(4));
+  return { head: JSON.parse(m.subarray(8, 8 + n)), image: m.subarray(8 + n) };
+};
 
-describe("toPageCoords", () => {
-  test("a full-size frame maps 1:1", () => {
-    assert.deepEqual(toPageCoords({ x: 100, y: 200, w: 430, h: 932 }, meta), { x: 100, y: 200 });
-  });
-  test("a half-size frame scales up", () => {
-    assert.deepEqual(toPageCoords({ x: 50, y: 100, w: 215, h: 466 }, meta), { x: 100, y: 200 });
-  });
-  test("pinch zoom and top offset", () => {
-    assert.deepEqual(toPageCoords({ x: 200, y: 300, w: 430, h: 932 }, { ...meta, pageScaleFactor: 2, offsetTop: 100 }), { x: 100, y: 100 });
+describe("messages to the phone", () => {
+  test("lengths, JSON header, picture", () => {
+    const { head, image } = unpack(pack({ phase: "live", error: "é", n: 2 }, Buffer.from([1, 2, 3])));
+    assert.deepEqual(head, { phase: "live", error: "é", n: 2 });
+    assert.deepEqual([...image], [1, 2, 3]);
+    assert.equal(unpack(pack({})).image.length, 0);
   });
 });
 
-describe("jpegSize", () => {
-  test("reads width and height from SOF0 after an APP0 segment", () => {
-    const app0 = [0xff, 0xe0, 0x00, 0x10, ...Array(14).fill(0)];
-    const sof0 = [0xff, 0xc0, 0x00, 0x11, 0x08, 0x03, 0xa4, 0x01, 0xae, ...Array(12).fill(0)]; // h 932, w 430
-    assert.deepEqual(jpegSize(Buffer.from([0xff, 0xd8, ...app0, ...sof0])), { w: 430, h: 932 });
-  });
-  test("not a JPEG", () => assert.equal(jpegSize(Buffer.from("hello world")), null));
-});
-
-describe("sseEvent", () => {
-  test("event line, one data line of JSON, blank line", () => {
-    assert.equal(sseEvent("state", { url: "https://a/\nb", signedIn: false }), 'event: state\ndata: {"url":"https://a/\\nb","signedIn":false}\n\n');
+describe("viewSize", () => {
+  test("follows the phone, within limits", () => {
+    assert.deepEqual(viewSize({ w: 360, h: 426 }), { w: 360, h: 426 });
+    assert.deepEqual(viewSize({ w: 1, h: 99999 }), { w: 320, h: 1000 });
+    assert.deepEqual(viewSize({ w: "x" }), { w: 390, h: 640 });
+    assert.deepEqual(viewSize(null), { w: 390, h: 640 });
   });
 });
 
 describe("parseInput", () => {
-  test("accepts the five kinds", () => {
-    assert.deepEqual(parseInput({ type: "tap", x: 1, y: 2, w: 430, h: 932 }), { type: "tap", x: 1, y: 2, w: 430, h: 932 });
-    assert.deepEqual(parseInput({ type: "text", text: "me@example.com" }), { type: "text", text: "me@example.com" });
-    assert.deepEqual(parseInput({ type: "key", key: "Enter" }), { type: "key", key: "Enter" });
-    assert.deepEqual(parseInput({ type: "scroll", dy: 99999 }), { type: "scroll", dy: 3000 });
-    assert.deepEqual(parseInput({ type: "back" }), { type: "back" });
+  test("accepts what the phone sends", () => {
+    for (const i of [
+      { type: "tap", x: 1, y: 2 },
+      { type: "email", text: "me@example.com" },
+      { type: "fill", key: "0:Passwd", text: "x y", enter: true },
+      { type: "fill", key: "0:Passwd", text: "", enter: false },
+      { type: "help" },
+      { type: "close" },
+    ])
+      assert.deepEqual(parseInput(i), i);
+    assert.deepEqual(parseInput({ type: "scroll", x: 1, y: 2, dy: 99999 }), { type: "scroll", x: 1, y: 2, dy: 3000 });
   });
-  test("refuses bad input with a sentence", () => {
-    for (const b of [null, { type: "tap", x: "1", y: 2 }, { type: "key", key: "Escape" }, { type: "text", text: "" }, { type: "tap", x: 1, y: 1, w: 0, h: 5 }, { type: "eval" }]) {
+  test("refuses bad input with a sentence that does not repeat it", () => {
+    for (const b of [null, { type: "tap", x: "1", y: 2 }, { type: "fill", text: "sekret" }, { type: "fill", key: "a", text: "sekret".repeat(100) }, { type: "email", text: "sekret" }, { type: "scroll", dy: 5 }, { type: "eval" }]) {
       assert.equal(typeof parseInput(b), "string");
+      assert.doesNotMatch(parseInput(b), /sekret/);
     }
+  });
+});
+
+describe("Session", () => {
+  // A stand-in for the browser: records what is done to the page. focus = whether a click gives the field the focus.
+  const make = ({ focus = true } = {}) => {
+    const did = [];
+    let focused = false;
+    const page = {
+      on() {},
+      url: () => "https://accounts.google.com/v3/signin/challenge/pwd",
+      isClosed: () => false,
+      close: async () => did.push("closed"),
+      mouse: {
+        click: async (x, y) => {
+          await new Promise((r) => setTimeout(r, 5));
+          focused = focus && x === 50;
+          did.push(`click ${x},${y}`);
+        },
+      },
+      keyboard: { insertText: async (t) => did.push(`type ${t}`), press: async (k) => did.push(k) },
+      evaluate: async () => ({ fields: [{ key: "0:Passwd", x: 0, y: 0, w: 100, h: 20, focused }] }),
+    };
+    const s = new Session(1, 1, { close: async () => {} }, page, { send: async () => ({}) }, { w: 360, h: 426 }, () => did.push("ended"));
+    return { s, did };
+  };
+
+  test("typed text and the taps after it stay in order, also across requests", async (t) => {
+    const { s, did } = make();
+    t.after(() => s.close());
+    await Promise.all([s.input([{ type: "fill", key: "0:Passwd", text: "abc" }, { type: "tap", x: 300, y: 300 }]), s.input([{ type: "tap", x: 7, y: 7 }])]);
+    assert.deepEqual(did, ["click 50,10", "type abc", "click 300,300", "click 7,7"]);
+  });
+  test("nothing is typed when the field is gone or does not take the focus, and the error keeps the text secret", async (t) => {
+    for (const [opts, key] of [[{ focus: false }, "0:Passwd"], [{}, "1:other"]]) {
+      const { s, did } = make(opts);
+      t.after(() => s.close());
+      await assert.rejects(s.input([{ type: "fill", key, text: "sekret", enter: true }, { type: "tap", x: 1, y: 1 }]), (e) => !/sekret/.test(e.message));
+      assert.ok(!did.some((d) => /type|Enter|1,1/.test(d)), did.join());
+    }
+  });
+  test("a slow phone gets the newest message next, never a queue of old ones", async () => {
+    const { s } = make();
+    const got = { slow: [], fast: [] };
+    let release;
+    s.subscribe({ write: (m, done) => (got.slow.push(unpack(m).head.phase), (release = done)), end() {} });
+    s.subscribe({ write: (m, done) => (got.fast.push(unpack(m).head.phase), done()), end() {} });
+    for (const p of ["email", "checking", "signedIn"]) s.set(p);
+    assert.deepEqual(got.slow, ["opening"]);
+    release();
+    release();
+    assert.deepEqual(got.slow, ["opening", "signedIn"]);
+    assert.deepEqual(got.fast, ["opening", "email", "checking", "signedIn"]);
+    await s.close();
+  });
+  test("lives 5 minutes with nobody watching, then closes", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { s } = make();
+    s.subscribe({ write() {}, end() {} })();
+    t.mock.timers.tick(4 * 60_000);
+    assert.equal(s.closed, false);
+    t.mock.timers.tick(61_000);
+    assert.equal(s.closed, true);
   });
 });
 
@@ -57,6 +121,13 @@ describe("looksSignedIn", () => {
     assert.equal(looksSignedIn("https://flow.google.com/project/x"), true);
     assert.equal(looksSignedIn("https://flow.google.com/about"), false);
     assert.equal(looksSignedIn("https://accounts.google.com/v3/signin/identifier?continue=https://labs.google/fx"), false);
+    assert.equal(looksSignedIn("https://labs.google/fx/api/auth/error?error=Callback"), false);
+  });
+  test("an address that can't be parsed is not an error", () => {
+    assert.equal(onGoogle(""), false);
+    assert.equal(onGoogle("chrome-error://"), false);
+    assert.equal(onGoogle("https://accounts.google.com/v3/signin"), true);
+    assert.equal(onGoogle("https://accounts.google.com.evil.test/"), false);
   });
 });
 
@@ -137,7 +208,7 @@ describe("routes and access", () => {
   });
   test("frames and input without an open session are 404", async () => {
     assert.equal((await call("GET", "/api/signin/1/frames")).status, 404);
-    assert.equal((await call("POST", "/api/signin/1/input", { body: { type: "back" } })).status, 404);
+    assert.equal((await call("POST", "/api/signin/1/input", { body: { inputs: [{ type: "help" }] } })).status, 404);
   });
   test("done without a session still runs the check", async () => {
     assert.deepEqual(await call("POST", "/api/signin/1/done"), { status: 200, obj: { account: { id: 1, signedIn: true } } });

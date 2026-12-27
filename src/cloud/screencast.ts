@@ -1,91 +1,230 @@
-// Remote Google sign-in from a phone: the account's Chrome on the server shows a phone-shaped sign-in tab, its
-// screen is streamed as JPEG frames (CDP Page.startScreencast) and the phone's taps and typing are replayed into it.
-// The person types their own password on their own phone; we never see or store it beyond passing keystrokes through.
+// Remote Google sign-in from a phone. The account's Chrome on the server opens a phone-sized sign-in tab at Flow, presses
+// Flow's own sign-in button and enters the email the person gave us. From there the phone shows Google's real page:
+// pictures of it go out when it changes, together with where its text fields are, and taps and typing come back.
+// Emails, typed text, passwords and codes are passed on to the page only: never logged, stored or put in an error.
 import { randomUUID } from "node:crypto";
 import { chromium, type Browser, type CDPSession, type Page } from "playwright-core";
 
 // Start at Flow and use its own sign-in button: Google answers 400 to a sign-in link that continues to labs.google.
 export const SIGNIN_URL = "https://labs.google/fx/tools/flow";
-export const VIEW = { width: 430, height: 932 };
-const FRAME_MS = 200; // ~5 fps to the phone
-const GRACE_MS = 90_000; // how long a session survives with nobody watching (phone locked, network blip)
+const FAST_MS = 200; // smallest gap between pictures just after a tap, typing or a new page
+const SLOW_MS = 1000; // and at other times (Google's blinking caret alone repaints twice a second)
+const BUSY_FOR_MS = 3000;
+const GRACE_MS = 5 * 60_000; // how long a session survives with nobody watching (approving in another app, phone locked)
+const OPEN_MS = 40_000;
+const MAX_HEIGHT = 2600; // a long page (Google's terms) is photographed whole, so the phone scrolls it without a round trip
 
-// Same test as the desktop app's looksSignedIn (src/ugc.ts): on Flow and not on its signed-out /about page.
-export const looksSignedIn = (url: string) => /^https:\/\/(flow\.google\.com|labs\.google\/fx)/.test(url) && !/\/about|accounts\.google\.com/.test(url);
+const BAD_EMAIL = "Google did not accept that email address. Check the spelling and try again.";
+const REFUSED =
+  "Google refused the sign-in: it says this browser or app may not be secure. This is Google's decision and we can't change it. Try again later, or use a different Google account.";
+const NOT_OPENED = "Google's sign-in page did not open. Please try again.";
 
-export interface FrameMeta {
-  offsetTop: number;
-  pageScaleFactor: number;
-  deviceWidth: number;
-  deviceHeight: number;
+const parse = (url: string) => (URL.canParse(url) ? new URL(url) : null); // never throws: this runs in event handlers
+export const onGoogle = (url: string) => parse(url)?.hostname === "accounts.google.com";
+// Same test as the desktop app's looksSignedIn (src/ugc.ts): on Flow and not on its signed-out /about page (or half-way
+// through signing in, at /api/auth).
+export const looksSignedIn = (url: string) => /^https:\/\/(flow\.google\.com|labs\.google\/fx)/.test(url) && !/\/about|\/api\/|accounts\.google\.com/.test(url);
+
+export interface Size {
+  w: number;
+  h: number;
+}
+const clamp = (v: unknown, lo: number, hi: number, d: number) => (typeof v === "number" && Number.isFinite(v) ? Math.round(Math.min(hi, Math.max(lo, v))) : d);
+// The part of the phone's screen the page will fill, so Google lays itself out for that phone.
+export const viewSize = (b: { w?: unknown; h?: unknown } | null | undefined): Size => ({ w: clamp(b?.w, 320, 560, 390), h: clamp(b?.h, 400, 1000, 640) });
+
+// One editable field on the page, in CSS pixels. Never its value: only whether it is empty.
+export interface Field {
+  key: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  type: string;
+  inputmode: string;
+  label: string;
+  font: number;
+  color: string;
+  bg: string;
+  empty: boolean;
+  focused: boolean;
 }
 
-// A tap at (x, y) on a w x h frame, to CSS pixels of the page. The frame is the device viewport (deviceWidth x
-// deviceHeight in DIP, starting offsetTop below the top) scaled to fit; pinch zoom divides by pageScaleFactor.
-export function toPageCoords(tap: { x: number; y: number; w: number; h: number }, m: FrameMeta): { x: number; y: number } {
-  const dipX = (tap.x / tap.w) * m.deviceWidth;
-  const dipY = (tap.y / tap.h) * m.deviceHeight;
-  const scale = m.pageScaleFactor || 1;
-  return { x: dipX / scale, y: Math.max(0, dipY - m.offsetTop) / scale };
+export type Phase = "opening" | "email" | "checking" | "live" | "signedIn" | "failed";
+
+// What the phone is told with every picture. n counts the inputs done so far, so the phone knows its tap was handled.
+export interface Head {
+  phase: Phase;
+  error: string;
+  n: number;
+  w?: number;
+  h?: number;
+  fields?: Field[];
+  help?: boolean; // Google offers "Try another way"
+  approve?: boolean; // Google waits for a Yes on the person's own phone
+  welcome?: boolean; // signed in, but Flow shows a message to accept first
+  inner?: boolean; // part of the page scrolls on its own
 }
 
-// Width and height from a JPEG's SOF marker, so the phone knows the frame size before it decodes the image.
-export function jpegSize(buf: Buffer): { w: number; h: number } | null {
-  if (buf[0] !== 0xff || buf[1] !== 0xd8) return null;
-  let i = 2;
-  while (i + 9 < buf.length) {
-    if (buf[i] !== 0xff) return null;
-    const marker = buf[i + 1];
-    const len = buf.readUInt16BE(i + 2);
-    // SOF0..SOF15 except DHT (C4), JPG (C8) and DAC (CC).
-    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-      return { h: buf.readUInt16BE(i + 5), w: buf.readUInt16BE(i + 7) };
-    }
-    i += 2 + len;
-  }
-  return null;
+// Message to the phone: header length, picture length (32-bit), JSON header, picture (WebP, may be empty).
+export function pack(head: Partial<Head>, image: Buffer = Buffer.alloc(0)): Buffer {
+  const json = Buffer.from(JSON.stringify(head));
+  const len = Buffer.alloc(8);
+  len.writeUInt32BE(json.length, 0);
+  len.writeUInt32BE(image.length, 4);
+  return Buffer.concat([len, json, image]);
 }
 
-export const sseEvent = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-
-export type Send = (event: string, data: unknown) => void;
 export type Input =
-  | { type: "tap"; x: number; y: number; w?: number; h?: number }
-  | { type: "text"; text: string }
-  | { type: "key"; key: "Enter" | "Backspace" | "Tab" }
-  | { type: "scroll"; dy: number }
-  | { type: "back" };
+  | { type: "email"; text: string }
+  | { type: "fill"; key: string; text?: string; enter?: boolean }
+  | { type: "tap"; x: number; y: number }
+  | { type: "scroll"; x: number; y: number; dy: number }
+  | { type: "help" }
+  | { type: "close" };
 
-const num = (v: unknown) => typeof v === "number" && Number.isFinite(v);
+const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
 // Checks what the phone sent. Returns the input or a plain-English reason it was refused.
 export function parseInput(b: any): Input | string {
   if (!b || typeof b !== "object") return "Nothing was sent.";
-  if (b.type === "tap") {
-    if (!num(b.x) || !num(b.y)) return "The tap had no position.";
-    if (b.w !== undefined && !(num(b.w) && b.w > 0 && num(b.h) && b.h > 0)) return "The tap had a bad screen size.";
-    return { type: "tap", x: b.x, y: b.y, w: b.w, h: b.h };
+  if (b.type === "email") {
+    const text = typeof b.text === "string" ? b.text.trim() : "";
+    return /^[^\s@]+@[^\s@]+$/.test(text) && text.length <= 200 ? { type: "email", text } : "Type your full email address, such as name@gmail.com.";
   }
-  if (b.type === "text") {
-    if (typeof b.text !== "string" || !b.text || b.text.length > 500) return "Type between 1 and 500 characters.";
-    return { type: "text", text: b.text };
+  if (b.type === "fill") {
+    if (typeof b.key !== "string" || !b.key) return "The text had no field.";
+    if (b.text !== undefined && (typeof b.text !== "string" || b.text.length > 500)) return "Type at most 500 characters.";
+    return { type: "fill", key: b.key, text: b.text, enter: b.enter === true };
   }
-  if (b.type === "key") return ["Enter", "Backspace", "Tab"].includes(b.key) ? { type: "key", key: b.key } : "That key is not supported.";
-  if (b.type === "scroll") return num(b.dy) ? { type: "scroll", dy: Math.max(-3000, Math.min(3000, b.dy)) } : "The scroll had no distance.";
-  if (b.type === "back") return { type: "back" };
+  if (b.type === "tap") return num(b.x) && num(b.y) ? { type: "tap", x: b.x, y: b.y } : "The tap had no position.";
+  if (b.type === "scroll")
+    return num(b.x) && num(b.y) && num(b.dy) ? { type: "scroll", x: b.x, y: b.y, dy: clamp(b.dy, -3000, 3000, 0) } : "The scroll had no distance.";
+  if (b.type === "help" || b.type === "close") return { type: b.type };
   return "That action is not supported.";
 }
 
+// Runs inside the page: where the fields are and what kind of page this is. Reads no values.
+function look() {
+  // The phone shows its own caret; a blinking one in the picture would mean a new picture every second.
+  const w = window as any;
+  if (!w.__noCaret) {
+    w.__noCaret = new CSSStyleSheet();
+    w.__noCaret.replaceSync("*{caret-color:transparent!important}");
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, w.__noCaret];
+  }
+  const text = (e: Element) => ((e as HTMLElement).innerText ?? "").trim();
+  const shown = (e: Element) => {
+    const r = e.getBoundingClientRect();
+    const s = getComputedStyle(e);
+    return r.width > 8 && r.height > 8 && r.right > 0 && r.bottom > 0 && s.visibility === "visible" && s.opacity !== "0" && !e.closest("[aria-hidden=true]");
+  };
+  const background = (from: Element) => {
+    for (let e: Element | null = from; e; e = e.parentElement) {
+      const c = getComputedStyle(e).backgroundColor;
+      if (c !== "transparent" && !/,\s*0\)$/.test(c)) return c;
+    }
+    return "#fff";
+  };
+  const typed = "input:not([type=hidden],[type=checkbox],[type=radio],[type=button],[type=submit],[type=reset],[type=image],[type=file],[type=range],[type=color]),textarea";
+  const inputs = [...document.querySelectorAll<HTMLInputElement>(typed)];
+  // ponytail: fields inside iframes are not reported (Google's sign-in has none); add frame offsets if one ever appears.
+  const fields = inputs.flatMap((e, i) => {
+    if (!shown(e) || e.disabled || e.readOnly) return [];
+    const r = e.getBoundingClientRect();
+    // Covered by a dialog or menu: tapping there must not open the keyboard. (Google's floating label is a sibling.)
+    const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    if (top && !e.contains(top) && !e.parentElement?.contains(top)) return [];
+    const s = getComputedStyle(e);
+    return [
+      {
+        key: `${i}:${e.name || e.id}`,
+        x: r.x,
+        y: r.y,
+        w: r.width,
+        h: r.height,
+        type: e.type,
+        inputmode: e.inputMode,
+        label: (e.getAttribute("aria-label") || (e.labels?.[0] && text(e.labels[0])) || e.placeholder || "").slice(0, 80),
+        font: parseFloat(s.fontSize) || 16,
+        color: s.color,
+        bg: background(e),
+        empty: !e.value,
+        focused: document.activeElement === e,
+      },
+    ];
+  });
+  const google = location.hostname === "accounts.google.com";
+  const path = location.pathname;
+  // Google's own "Try another way" on its password and passkey pages. In other languages: the only other button in the
+  // row of its Next button. Not found, or only "Forgot password?" there: no help button is shown.
+  let help: { x: number; y: number } | null = null;
+  if (google && /\/challenge\/(pwd|pk)/.test(path)) {
+    const buttons = [...document.querySelectorAll("button,[role=button],[role=link],a")].filter(shown);
+    let b = buttons.find((e) => /^(try another way|more ways to verify)$/i.test(text(e)));
+    if (!b && !/^en/i.test(document.documentElement.lang)) {
+      const next = buttons.find((e) => e.closest("#passwordNext"));
+      for (let row = next?.parentElement; row && !b; row = row.parentElement) {
+        const others = buttons.filter((e) => e !== next && row!.contains(e));
+        if (others.length > 1) break;
+        b = others[0];
+      }
+    }
+    const r = b?.getBoundingClientRect();
+    if (r) help = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  }
+  const email = inputs.find((e) => shown(e) && (e.id === "identifierId" || e.name === "identifier" || e.type === "email"));
+  const dialogs = [...document.querySelectorAll("[role=dialog],[role=alertdialog],dialog[open]")].filter(shown);
+  return {
+    fields,
+    help,
+    ready: document.readyState === "complete",
+    emailKey: google && email ? `${inputs.indexOf(email)}:${email.name || email.id}` : null,
+    emailBad: email?.getAttribute("aria-invalid") === "true",
+    refused: google && (/\/signin\/rejected/.test(path) || /browser or app may not be secure/i.test(text(document.body))),
+    approve: google && /\/challenge\/(dp|az)\b/.test(path),
+    dialog: dialogs.some((d) => !/what.s new/i.test(text(d))), // flow-mcp closes "What's new" itself
+    height: document.documentElement.scrollHeight,
+    view: window.innerHeight,
+    inner: [...document.querySelectorAll("body *")].some(
+      (e) => e.scrollHeight > e.clientHeight + 20 && e.clientHeight > 120 && /auto|scroll/.test(getComputedStyle(e).overflowY) && shown(e),
+    ),
+  };
+}
+type Look = ReturnType<typeof look>;
+
+// A phone watching. write calls done when the message has left for the network, so only one is ever on its way: while a
+// slow phone is busy, newer pictures replace each other here instead of queueing.
+export interface Viewer {
+  write(msg: Buffer, done: () => void): void;
+  end(): void;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const samePage = (a: string, b: string) => parse(a)?.pathname === parse(b)?.pathname;
+
 export class Session {
   readonly id = randomUUID();
-  private subs = new Set<Send>();
-  private frame: { jpeg: string; w: number; h: number } | null = null;
-  private meta: FrameMeta = { offsetTop: 0, pageScaleFactor: 1, deviceWidth: VIEW.width, deviceHeight: VIEW.height };
-  private lastSent = 0;
-  private timer: NodeJS.Timeout | null = null;
-  private idle: NodeJS.Timeout | null = null;
   closed = false;
+  private head: Head = { phase: "opening", error: "", n: 0 };
+  private done = 0; // inputs handled so far; the phone hears of it with the next picture
+  private image: Buffer = Buffer.alloc(0);
+  private version = 0;
+  private viewers = new Map<Viewer, { busy: boolean; seen: number; image: Buffer | null }>();
+  private height: number;
+  private grown = 0;
+  private path = "";
+  private timer: NodeJS.Timeout | null = null;
+  private capturing = false;
+  private again = false;
+  private lastShot = 0;
+  private lastBusy = Date.now();
+  private idle: NodeJS.Timeout | null = null;
+  private tick: NodeJS.Timeout | null = null;
+  private chain: Promise<unknown> = Promise.resolve();
+  private pendingEmail: string | null = null;
   private sawGoogle = false; // Flow also opens signed out, so its address only counts after Google's sign-in page
+  private steady = 0;
 
   constructor(
     readonly accountId: number,
@@ -93,92 +232,281 @@ export class Session {
     private browser: Browser,
     private page: Page,
     private cdp: CDPSession,
+    private size: Size,
     private onClose: () => void,
-  ) {}
-
-  get url() {
-    return this.page.url();
-  }
-  state() {
-    return { url: this.url, signedIn: this.sawGoogle && looksSignedIn(this.url) };
-  }
-
-  async begin(url: string) {
-    this.cdp.on("Page.screencastFrame", (f) => {
-      void this.cdp.send("Page.screencastFrameAck", { sessionId: f.sessionId }).catch(() => {});
-      this.meta = f.metadata;
-      const size = jpegSize(Buffer.from(f.data, "base64"));
-      this.frame = { jpeg: f.data, w: size?.w ?? VIEW.width, h: size?.h ?? VIEW.height };
-      this.schedule();
-    });
-    this.page.on("framenavigated", (fr) => {
-      if (fr !== this.page.mainFrame()) return;
-      if (new URL(fr.url()).hostname === "accounts.google.com") this.sawGoogle = true;
-      this.broadcast("state", this.state());
-    });
-    this.page.on("close", () => void this.close());
-    this.browser.on("disconnected", () => void this.close());
-    // Phone-shaped viewport for this tab only (no user-agent change); the window stays desktop-sized for flow-mcp.
-    await this.cdp.send("Emulation.setDeviceMetricsOverride", { ...VIEW, deviceScaleFactor: 1, mobile: false });
-    await this.page.bringToFront().catch(() => {});
-    await this.cdp.send("Page.startScreencast", { format: "jpeg", quality: 60, maxWidth: VIEW.width, maxHeight: VIEW.height, everyNthFrame: 1 });
-    await this.page.goto(url, { waitUntil: "domcontentloaded", timeout: 45_000 }).catch(() => {});
+  ) {
+    this.height = size.h;
     this.armIdle();
   }
 
-  // Frames arrive whenever Chrome paints; send the newest at most every FRAME_MS so the phone gets ~5 fps and
-  // never misses the last paint.
-  private schedule() {
-    if (this.timer) return;
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      this.lastSent = Date.now();
-      if (this.frame) this.broadcast("frame", this.frame);
-    }, Math.max(0, FRAME_MS - (Date.now() - this.lastSent)));
+  async begin(url: string) {
+    this.page.on("framenavigated", (fr) => {
+      if (fr !== this.page.mainFrame()) return;
+      if (onGoogle(fr.url())) this.sawGoogle = true;
+      const path = parse(fr.url())?.pathname ?? "";
+      if (path !== this.path) {
+        this.path = path;
+        this.grown = 0;
+        if (this.height !== this.size.h) void this.resize(this.size.h).catch(() => {});
+      }
+      this.dirty(true);
+    });
+    this.page.on("close", () => void this.close());
+    this.browser.on("disconnected", () => void this.close());
+    // A tiny, worst-quality screencast only tells us that something was painted; the sharp picture is taken in shoot().
+    this.cdp.on("Page.screencastFrame", (f) => {
+      void this.cdp.send("Page.screencastFrameAck", { sessionId: f.sessionId }).catch(() => {});
+      this.dirty();
+    });
+    await this.resize(this.size.h);
+    await this.page.bringToFront().catch(() => {});
+    await this.cdp.send("Page.startScreencast", { format: "jpeg", quality: 1, maxWidth: 64, maxHeight: 128, everyNthFrame: 1 });
+    this.tick = setInterval(() => void this.watch().catch(() => {}), 1000);
+    void this.open(url).catch(() => this.fail(NOT_OPENED));
   }
 
-  private broadcast(event: string, data: unknown) {
-    for (const s of this.subs) s(event, data);
+  // Phone-sized viewport for this tab only (no user-agent change); the window stays desktop-sized for flow-mcp.
+  private async resize(h: number) {
+    this.height = h;
+    await this.cdp.send("Emulation.setDeviceMetricsOverride", { width: this.size.w, height: h, deviceScaleFactor: 1, mobile: false });
+  }
+
+  private look = (): Promise<Look | null> => this.page.evaluate(look).catch(() => null); // null while a page is loading
+
+  // From Flow's front page to Google's email page.
+  private async open(url: string) {
+    await this.page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => {});
+    const end = Date.now() + OPEN_MS;
+    let pressed = 0;
+    let other = 0;
+    let flow = 0;
+    while (!this.closed && Date.now() < end) {
+      const at = this.page.url();
+      if (onGoogle(at)) {
+        const l = await this.look();
+        if (l?.refused) return this.fail(REFUSED);
+        if (l?.ready && l.emailKey) {
+          this.set("email");
+          const email = this.pendingEmail;
+          this.pendingEmail = null;
+          if (email) await this.submitEmail(email);
+          return;
+        }
+        if (l?.ready && ++other > 12) return this.set("live"); // for example "Choose an account"
+      } else if (/\/about/.test(at)) {
+        flow = 0;
+        if (Date.now() - pressed > 5000) {
+          const button = this.page.getByText(/create with (google )?flow/i).filter({ visible: true }).first();
+          if (await button.click({ timeout: 2000 }).then(() => true, () => false)) pressed = Date.now();
+        }
+      } else if (looksSignedIn(at) && ++flow > 24) return this.set("signedIn"); // already signed in to Flow, for 6 s
+      await sleep(250);
+    }
+    if (this.closed) return;
+    // A page we did not expect, or Flow's button was not found: let the person see it and press.
+    if (onGoogle(this.page.url()) || /\/about/.test(this.page.url())) this.set("live");
+    else this.fail(NOT_OPENED);
+  }
+
+  private async submitEmail(text: string) {
+    this.set("checking");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const before = await this.look();
+      if (!before?.emailKey) break;
+      const at = this.page.url();
+      await this.fill(before.emailKey, text, true);
+      await sleep(400);
+      for (let i = 0; i < 32 && !this.closed; i++) {
+        const l = await this.look();
+        if (l?.refused) return this.fail(REFUSED);
+        if (l && !samePage(at, this.page.url())) {
+          await sleep(500); // Google slides the next page in
+          return this.set("live");
+        }
+        if (l && l.fields.length > 1) return this.set("live"); // Google asks for the letters in a picture first
+        if (l?.emailBad && i > (before.emailBad ? 12 : 1)) return this.set("email", BAD_EMAIL);
+        await sleep(250);
+      }
+    }
+    this.set("live");
+  }
+
+  get failed() {
+    return this.head.phase === "failed";
+  }
+  private fail(error: string) {
+    this.set("failed", error);
+  }
+  private set(phase: Phase, error = "") {
+    if (this.closed) return;
+    this.head = { phase, error, n: this.done };
+    this.version++;
+    this.publish();
+    this.dirty(true);
+  }
+
+  // Once a second: is the person through to Flow? Its address must hold for 3 s, because Flow shows it for a moment to
+  // signed-out visitors too, and a message Flow wants accepted (new accounts) keeps the page open.
+  private async watch() {
+    if (this.head.phase !== "live") return;
+    if (!this.sawGoogle || !looksSignedIn(this.page.url())) return void (this.steady = 0);
+    const l = await this.look();
+    if (!l || this.head.phase !== "live") return;
+    if (l.dialog) this.steady = 0;
+    else if (l.ready && ++this.steady >= 3) this.set("signedIn");
+  }
+
+  // Something changed (or may have): take a picture soon. busy = the person did something, so be quick for a while.
+  private dirty(busy = false) {
+    if (busy) this.lastBusy = Date.now();
+    if (this.closed || this.head.phase !== "live" || !this.viewers.size) return;
+    if (this.capturing) return void (this.again = true);
+    if (this.timer && !busy) return;
+    if (this.timer) clearTimeout(this.timer);
+    const gap = Date.now() - this.lastBusy < BUSY_FOR_MS ? FAST_MS : SLOW_MS;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.capturing = true;
+      this.chain = this.chain.then(() => this.shoot()); // never while a tap or typing is under way
+    }, Math.max(busy ? 60 : 0, this.lastShot + gap - Date.now()));
+  }
+
+  private async shoot() {
+    this.again = false;
+    this.lastShot = Date.now();
+    try {
+      const l = await this.look();
+      if (!l) return void (this.again = true);
+      if (l.refused) return this.fail(REFUSED);
+      // (l.view: just after a resize the page may still be laid out for the old size.)
+      if (l.view === this.height && l.height > this.height && this.grown < 3 && this.height < MAX_HEIGHT) {
+        this.grown++;
+        await this.resize(Math.min(MAX_HEIGHT, l.height));
+        return void (this.again = true);
+      }
+      const n = this.done;
+      const h = this.height;
+      // 2x WebP: about 30 KB for a Google page, sharp text. A 2x JPEG at quality 60 is 50% bigger and has smudges.
+      // The 2x comes from the clip: with deviceScaleFactor 2 Chrome sometimes delivers clicks at half their position.
+      const { data } = await this.cdp.send("Page.captureScreenshot", { format: "webp", quality: 70, clip: { x: 0, y: 0, width: this.size.w, height: h, scale: 2 } });
+      if (this.head.phase !== "live" || h !== this.height) return;
+      const head: Head = {
+        phase: "live",
+        error: "",
+        n,
+        w: this.size.w,
+        h,
+        fields: l.fields,
+        help: Boolean(l.help),
+        approve: l.approve,
+        welcome: l.dialog && this.sawGoogle && looksSignedIn(this.page.url()),
+        inner: l.inner,
+      };
+      const image = Buffer.from(data, "base64");
+      const newImage = !image.equals(this.image);
+      if (newImage) this.image = image;
+      if (!newImage && JSON.stringify(head) === JSON.stringify(this.head)) return;
+      this.head = head;
+      this.version++;
+      this.publish();
+    } catch {
+      this.again = !this.page.isClosed(); // the page was changing
+    } finally {
+      this.capturing = false;
+      if (this.again) this.dirty();
+    }
+  }
+
+  private publish() {
+    for (const v of this.viewers.keys()) this.push(v);
+  }
+  private push(v: Viewer) {
+    const s = this.viewers.get(v);
+    if (!s || s.busy || s.seen === this.version) return;
+    const image = this.head.phase === "live" && this.head.w && s.image !== this.image ? this.image : undefined;
+    s.busy = true;
+    s.seen = this.version;
+    if (image) s.image = image;
+    v.write(pack(this.head, image), () => {
+      s.busy = false;
+      this.push(v);
+    });
   }
 
   private armIdle() {
     if (this.idle) clearTimeout(this.idle);
-    this.idle = this.subs.size ? null : setTimeout(() => void this.close(), GRACE_MS);
+    this.idle = this.viewers.size || this.closed ? null : setTimeout(() => void this.close(), GRACE_MS);
   }
 
-  subscribe(send: Send): () => void {
-    this.subs.add(send);
+  subscribe(v: Viewer): () => void {
+    this.viewers.set(v, { busy: false, seen: -1, image: null });
     this.armIdle();
-    send("state", this.state());
-    if (this.frame) send("frame", this.frame);
+    this.push(v);
+    this.dirty(true);
     return () => {
-      this.subs.delete(send);
-      this.armIdle();
+      if (this.viewers.delete(v)) this.armIdle();
     };
   }
 
-  async input(i: Input) {
-    const { mouse, keyboard } = this.page;
-    if (i.type === "tap") {
-      const p = toPageCoords({ x: i.x, y: i.y, w: i.w ?? this.frame?.w ?? VIEW.width, h: i.h ?? this.frame?.h ?? VIEW.height }, this.meta);
-      await mouse.click(p.x, p.y);
-    } else if (i.type === "text") await keyboard.insertText(i.text);
-    else if (i.type === "key") await keyboard.press(i.key);
+  // One batch at a time, in the order they came: typed text always lands before the tap that follows it.
+  input(list: Input[]): Promise<void> {
+    const p = this.chain.then(async () => {
+      try {
+        for (const i of list) if (!this.closed) await this.run(i);
+      } catch {
+        throw new Error("That didn't work. Please try again."); // Playwright's own message could repeat what was typed
+      } finally {
+        this.done++;
+        this.dirty(true);
+      }
+    });
+    this.chain = p.catch(() => {});
+    return p;
+  }
+
+  private async run(i: Input) {
+    const { mouse } = this.page;
+    if (i.type === "tap") await mouse.click(i.x, i.y);
+    else if (i.type === "fill") await this.fill(i.key, i.text, i.enter);
     else if (i.type === "scroll") {
-      await mouse.move(this.meta.deviceWidth / 2, this.meta.deviceHeight / 2);
+      await mouse.move(i.x, i.y);
       await mouse.wheel(0, i.dy);
-    } else await this.page.goBack({ timeout: 15_000 }).catch(() => {});
+    } else if (i.type === "help") {
+      const l = await this.look();
+      if (l?.help) await mouse.click(l.help.x, l.help.y);
+    } else if (i.type === "close") await this.close();
+    else if (this.head.phase === "opening") this.pendingEmail = i.text;
+    else if (this.head.phase === "email") void this.submitEmail(i.text).catch(() => this.fail(NOT_OPENED));
+  }
+
+  // Types only once the wanted field really has the focus, so a password can't land in whatever took its place.
+  private async fill(key: string, text?: string, enter?: boolean) {
+    const { mouse, keyboard } = this.page;
+    for (let i = 0; ; i++) {
+      const f = (await this.look())?.fields.find((x) => x.key === key);
+      if (f?.focused && i) break;
+      if (i > 5) throw new Error("the field did not take the focus");
+      if (f) await mouse.click(f.x + f.w / 2, f.y + f.h / 2);
+      else await sleep(150);
+    }
+    if (text !== undefined) {
+      await this.page.evaluate(() => (document.activeElement as HTMLInputElement).select()); // replaces what is there
+      if (text) await keyboard.insertText(text);
+      else await keyboard.press("Delete");
+    }
+    if (enter) await keyboard.press("Enter");
   }
 
   // Stops the stream and closes the sign-in tab. Chrome keeps running and its profile keeps the Google sign-in.
   async close() {
     if (this.closed) return;
     this.closed = true;
-    for (const t of [this.timer, this.idle]) if (t) clearTimeout(t);
-    this.broadcast("closed", {});
-    this.subs.clear();
+    this.pendingEmail = null;
+    this.image = Buffer.alloc(0);
+    for (const t of [this.timer, this.idle, this.tick]) if (t) clearTimeout(t);
+    for (const v of this.viewers.keys()) v.end();
+    this.viewers.clear();
     this.onClose();
-    await this.cdp.send("Page.stopScreencast").catch(() => {});
     await this.page.close().catch(() => {});
     // On a connectOverCDP browser this only disconnects; Chrome is not closed.
     await this.browser.close().catch(() => {});
@@ -186,38 +514,40 @@ export class Session {
 }
 
 const sessions = new Map<number, Session>(); // accountId -> the one sign-in session for it
-const opening = new Set<number>();
+const opening = new Map<number, { userId: number; session: Promise<Session> }>();
 
 export const sessionFor = (accountId: number) => sessions.get(accountId);
 
 // Opens (or, for the same person, reuses) the sign-in session for an account whose Chrome listens on cdpPort.
-export async function startSession(accountId: number, userId: number, cdpPort: number, url = SIGNIN_URL): Promise<Session> {
-  const old = sessions.get(accountId);
-  if (old && !old.closed) {
-    if (old.userId === userId) return old;
-    throw new Error("Someone else is signing in to this account right now. Try again in a few minutes.");
+export async function startSession(accountId: number, userId: number, cdpPort: number, size: Size, url = SIGNIN_URL): Promise<Session> {
+  const old = opening.get(accountId) ?? sessions.get(accountId);
+  if (old) {
+    if (old.userId !== userId) throw new Error("Someone else is signing in to this account right now. Try again in a few minutes.");
+    if (!(old instanceof Session)) return old.session;
+    if (!old.failed) return old;
+    await old.close();
   }
-  if (opening.has(accountId)) throw new Error("The sign-in screen is already opening. Wait a moment.");
-  opening.add(accountId);
-  try {
-    const browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`);
-    const context = browser.contexts()[0];
-    if (!context) {
-      await browser.close().catch(() => {});
-      throw new Error("The server's Chrome for this account is not ready. Try again in a minute.");
-    }
-    const page = await context.newPage();
-    const cdp = await context.newCDPSession(page);
-    const s: Session = new Session(accountId, userId, browser, page, cdp, () => {
-      if (sessions.get(accountId) === s) sessions.delete(accountId);
-    });
-    sessions.set(accountId, s);
-    await s.begin(url).catch(async (e) => {
-      await s.close();
-      throw e;
-    });
-    return s;
-  } finally {
-    opening.delete(accountId);
+  const session = connect(accountId, userId, cdpPort, size, url).finally(() => opening.delete(accountId));
+  opening.set(accountId, { userId, session });
+  return session;
+}
+
+async function connect(accountId: number, userId: number, cdpPort: number, size: Size, url: string): Promise<Session> {
+  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`);
+  const context = browser.contexts()[0];
+  if (!context) {
+    await browser.close().catch(() => {});
+    throw new Error("The server's Chrome for this account is not ready. Try again in a minute.");
   }
+  const page = await context.newPage();
+  const cdp = await context.newCDPSession(page);
+  const s: Session = new Session(accountId, userId, browser, page, cdp, size, () => {
+    if (sessions.get(accountId) === s) sessions.delete(accountId);
+  });
+  sessions.set(accountId, s);
+  await s.begin(url).catch(async (e) => {
+    await s.close();
+    throw e;
+  });
+  return s;
 }

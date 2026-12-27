@@ -70,9 +70,9 @@ select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(2
 .photoBar{display:flex;justify-content:space-between;align-items:center;gap:4px;margin-top:2px;font-size:15px;color:var(--dim)}
 .photoHint{margin-top:8px;font-size:15px;color:var(--dim)}
 .link{font:inherit;font-weight:600;color:var(--accent);background:none;border:0;min-height:44px;padding:0 4px;text-decoration:underline;text-underline-offset:3px;cursor:pointer;border-radius:6px}
-input[type=text],textarea{width:100%;font:inherit;font-size:18px;color:var(--ink);background:#fff;border:2px solid var(--line);border-radius:12px;padding:11px 14px}
+input[type=text],input[type=email],textarea{width:100%;font:inherit;font-size:18px;color:var(--ink);background:#fff;border:2px solid var(--line);border-radius:12px;padding:11px 14px}
 textarea{min-height:110px;resize:vertical}
-input[type=text]:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(255,90,31,.18)}
+input[type=text]:focus,input[type=email]:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(255,90,31,.18)}
 ::placeholder{color:#7a6c5b}
 .seg{display:flex;gap:4px;padding:4px;border-radius:14px;background:var(--soft);border:1px solid var(--line)}
 .seg label{position:relative;cursor:pointer;flex:1 1 0}
@@ -171,6 +171,46 @@ dialog.full .sheethead{padding-top:calc(12px + env(safe-area-inset-top,0px))}
 .sheetbody{padding:16px calc(18px + var(--sr)) calc(24px + var(--sb)) calc(18px + var(--sl))}
 dialog.full .sheetbody{max-width:560px;margin:0 auto}
 .x{min-width:44px;min-height:44px;font:inherit;font-size:17px;font-weight:700;color:var(--accent);background:none;border:0;border-radius:10px;cursor:pointer;padding:0 8px}
+/* Google sign-in: our email screen, then Google's real page (a picture with real inputs over its fields) */
+.gs-form p:first-child{margin-bottom:4px}
+.gs-form .btn{margin:16px 0}
+.gs-form .err{margin-top:8px}
+.gs-wait{display:grid;justify-items:center;gap:20px;padding:80px 12px 0;text-align:center;font-size:20px;font-weight:600}
+.gs-wait .err{font-size:18px}
+.gs-wait.ok p{color:var(--go)}
+.gs-wait.ok::before{content:"✓";width:64px;height:64px;display:grid;place-items:center;border-radius:50%;background:var(--goBg);color:var(--go);font-size:32px}
+dialog.gs-on{overflow:hidden;max-height:none}
+dialog.gs-on[open]{display:flex;flex-direction:column}
+dialog.gs-on .sheethead{padding-top:calc(4px + env(safe-area-inset-top,0px));padding-bottom:4px}
+dialog.gs-on .sheethead h2{font-size:18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+dialog.gs-on .sheetbody{flex:1;min-height:0;width:100%;padding:0}
+dialog.gs-on #signinBox{height:100%}
+.gs-live{position:relative;display:flex;flex-direction:column;height:100%}
+.gs-stage{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;background:#fff}
+.gs-page{position:relative;width:100%;overflow:hidden}
+.gs-page img{display:block;width:100%;height:100%;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.gs-field{position:absolute;margin:0;padding:0 2px;border:0!important;border-radius:3px;background:transparent!important;color:transparent!important;font-family:var(--font);box-shadow:none!important;outline:0;resize:none;-webkit-appearance:none;appearance:none}
+.gs-field:focus,.gs-field.has{background:var(--bg)!important;color:var(--fg)!important}
+.gs-field:focus{outline:2px solid #0b57d0}
+.gs-ripple{position:absolute;width:56px;height:56px;margin:-28px 0 0 -28px;border-radius:50%;background:rgba(11,87,208,.3);pointer-events:none;animation:gsripple .5s ease-out forwards}
+@keyframes gsripple{from{transform:scale(.25)}to{transform:scale(1);opacity:0}}
+.gs-bar{position:absolute;z-index:1;top:0;left:0;right:0;height:3px;overflow:hidden;visibility:hidden}
+.gs-bar.on{visibility:visible}
+.gs-bar::after{content:"";display:block;width:40%;height:100%;background:var(--accent2);animation:gsbar 1s ease-in-out infinite}
+@keyframes gsbar{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
+.gs-toast{position:absolute;z-index:1;top:12px;left:50%;transform:translateX(-50%);width:max-content;max-width:90%;padding:8px 14px;border-radius:10px;background:var(--ink);color:#fff;font-size:16px}
+.gs-toast:empty{display:none}
+.gs-foot{flex:none;display:grid;border-top:1px solid var(--line);padding:0 calc(14px + var(--sr)) var(--sb) calc(14px + var(--sl));background:var(--card)}
+.gs-foot>.btn{margin-top:10px;padding:0 6px;font-size:16px}
+.gs-hint{margin-top:10px;padding:10px 12px;border-radius:12px;background:var(--goBg);color:#1d4d31;font-size:16px;line-height:1.35}
+.gs-hint .btn{margin-top:8px;width:100%}
+.gs-stuck summary{min-height:44px;display:grid;place-items:center;font-size:16px;color:var(--dim);cursor:pointer;list-style:none}
+.gs-stuck summary::-webkit-details-marker{display:none}
+.gs-stuck .btns{margin:0 0 12px}
+.gs-next{display:none}
+.gs-kb .gs-foot{padding-bottom:8px}
+.gs-kb .gs-next{display:flex;margin-top:8px}
+.gs-kb .gs-hint,.gs-kb .gs-stuck,.gs-kb .gs-foot>.btn:not(.gs-next){display:none}
 .code{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace!important;font-size:20px!important;letter-spacing:.08em;text-transform:uppercase;text-align:center}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 @media(min-width:600px){
@@ -179,4 +219,4 @@ dialog.full .sheetbody{max-width:560px;margin:0 auto}
   dialog.sheet:not(.full){inset:0;margin:auto;border-radius:20px;max-height:86vh;height:fit-content}
 }
 @media(max-width:370px){.photos{grid-template-columns:1fr} .steps .st{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}}
-@media(prefers-reduced-motion:reduce){*{transition:none!important} .spin{animation-duration:3s}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important} .spin,.gs-bar::after{animation-duration:3s}}

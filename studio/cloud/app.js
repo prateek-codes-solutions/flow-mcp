@@ -368,6 +368,7 @@ function openSheet(title, html, { full = false, locked = false } = {}) {
   sheet.classList.toggle("full", full);
   sheet.dataset.locked = locked ? "1" : "";
   $("#sheetX").hidden = locked;
+  $("#sheetX").textContent = "Close";
   if (!sheet.open) sheet.showModal();
   sheet.scrollTop = 0;
   return $("#sheetBody");
@@ -386,8 +387,8 @@ const keepClose = (h) => Promise.resolve(h).then((x) => { closeSignin = typeof x
 
 async function googleSignin(id) {
   const a = (accounts || []).find((x) => x.id === id);
-  const body = openSheet("Sign in: " + (a ? a.label : "Google account"),
-    '<p class="lede" style="margin:0 0 12px">Sign in to the Google account you want to use for this brand. Tap and type on the screen below like normal.</p><div id="signinBox"></div>', { full: true });
+  const body = openSheet("Sign in: " + (a ? a.label : "Google account"), '<div id="signinBox"></div>', { full: true });
+  $("#sheetX").textContent = "Cancel";
   try {
     const { openSignin } = await loadSignin();
     keepClose(openSignin($("#signinBox", body), id, { onDone: async () => { closeSheet(); await loadAccounts(); renderAccounts(); say("Google account checked."); } }));
