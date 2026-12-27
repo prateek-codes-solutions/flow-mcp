@@ -1,11 +1,11 @@
 // App-shell cache only. /api/* and /media/* always go to the network and are never cached.
 // Bump VERSION whenever a shell file changes, so phones pick up the new app.
-const VERSION = "ugc-shell-v1";
+const VERSION = "ugc-shell-v2";
 const SHELL = ["./", "index.html", "app.js", "app.css", "signin.js", "manifest.webmanifest",
   "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-512.png", "icons/apple-touch-icon.png"];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (e) => {
