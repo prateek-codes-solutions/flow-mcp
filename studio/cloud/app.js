@@ -644,7 +644,7 @@ function personSheet(id) {
   body.onOff = (b) => send(b, p.off ? "on" : "off", () => { closeSheet(paint); say(p.off ? "Turned on." : "Turned off."); });
 }
 function addPersonSheet() {
-  const body = openSheet("Add a person", `<form class="stack"><label for="ppName">What is their name?</label><input type="text" id="ppName" maxlength="40" autocomplete="off"><p class="err" id="ppErr" role="alert"></p>${ownBox ? '<p class="small" id="ppWait" role="status">They get their own small container. This takes about 20 seconds.</p>' : ""}<button class="btn primary">Make ID and password</button></form>`);
+  const body = openSheet("Add a person", `<form class="stack"><label for="ppName">What is their name?</label><input type="text" id="ppName" maxlength="40" autocomplete="off"><p class="err" id="ppErr" role="alert"></p>${ownBox ? '<p class="small" id="ppWait" role="status">They get their own small container. It is ready in a few seconds.</p>' : ""}<button class="btn primary">Make ID and password</button></form>`);
   $("form", body).onsubmit = async (e) => {
     e.preventDefault();
     const name = $("#ppName").value.trim(), btn = $("form .btn", body);

@@ -99,3 +99,16 @@ Google may challenge or block sign-ins or video generation that come from data-c
 ### Without systemd
 
 On a machine whose first process is not systemd, the setup starts `supervise.sh` instead. It restarts Xvfb and the app when they stop, and makes a backup every 24 h. Control it with `sudo <code folder>/deploy/cloud/supervise.sh start|stop|status`.
+
+## One container per friend (Azure Container Apps Sandboxes)
+
+The owner's own sandbox has `UGC_CLOUD_FRIENDS` (the friends' sandbox group, as a management URL) and
+`UGC_CLOUD_FRIENDS_IMAGE` (a disk image id) in `/etc/ugc-cloud.env`. "Add a person" on the owner's page then makes a
+sandbox from that image (`src/cloud/friends.ts`) and `friend.sh` sets it up inside.
+
+- The owner's group has a system-assigned identity with "Container Apps SandboxGroup Data Owner" on the friends' group only.
+  The friends' group has no identity.
+- The image comes from the sandbox `builder` in the friends' group: `setup-ubuntu.sh --sandbox --gemini --public-url
+  https://example.invalid`, no database, no Gemini key, no `/etc/ugc-cloud.ready`; then `aca sandbox commit`. Azure sets
+  a new image to delete itself after 30 days: turn that off (POST `.../diskimages/<id>/lifecycle`).
+- A new image only changes friends added later. Containers that exist are updated one by one (`aca sandbox exec`).
