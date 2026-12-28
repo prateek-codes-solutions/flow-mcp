@@ -110,6 +110,13 @@ export function serve(box, port = 8880) { // box.S is the state; replace it for 
     const raw = Buffer.concat(parts), body = () => JSON.parse(raw.toString() || "{}");
     const api = /^\/(api|media)\//.test(p);
     if (api && S.down) return req.socket.destroy();
+    // The shared app page (another site): a token, never a cookie; media by key.
+    if (box.page && req.headers.origin === box.page) {
+      res.setHeader("access-control-allow-origin", box.page);
+      if (m === "OPTIONS") return res.writeHead(204, { "access-control-allow-methods": "GET, POST, DELETE", "access-control-allow-headers": "authorization, content-type, x-ugc" }).end();
+    }
+    if (p === "/api/where") return send(200, { url: "http://" + req.headers.host });
+    const key = req.headers.authorization === "Bearer mock" || (p.startsWith("/media/") && new URL(req.url, "http://x").searchParams.get("k") === "mockmedia");
     if (!api) {
       const file = path.join(ROOT, p === "/" ? "index.html" : p);
       if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return fail(404, "Not found.");
@@ -119,8 +126,9 @@ export function serve(box, port = 8880) { // box.S is the state; replace it for 
     S.requests.push(`${m} ${p}`);
     if (m !== "GET" && req.headers["x-ugc"] !== "1") return fail(403, "Blocked.");
     if (p === "/api/invite/accept") return body().token === "used" ? fail(400, "This invite link is not valid any more. Ask for a new one.") : send(200, {}, { "set-cookie": "ugc_s=mock; Path=/" });
+    if (p === "/api/login" && body().token) return send(200, { token: "mock", media: "mockmedia" });
     if (p === "/api/login") return body().password === "good" ? send(200, {}, { "set-cookie": "ugc_s=mock; Path=/" }) : fail(400, "That ID or password is not right. Please check both.");
-    if (!/ugc_s=mock/.test(req.headers.cookie || "")) return fail(401, "You are signed out. Open your invite link again.");
+    if (!key && (box.page || !/ugc_s=mock/.test(req.headers.cookie || ""))) return fail(401, "You are signed out. Open your invite link again.");
     const live = (job) => send(200, { job, accounts: S.accounts.filter((a) => a.brandId === job.brandId), entitlement: entitlement(S) });
     let r;
     if (p === "/api/logout") return send(200, {}, { "set-cookie": "ugc_s=; Path=/; Max-Age=0" });

@@ -364,7 +364,7 @@ function paintPhotos() {
   for (const [f, [, name]] of Object.entries(PHOTOS)) {
     const p = form[f], id = "file-" + f;
     put($(`[data-photo="${f}"]`), `<label class="drop ${p ? "has" : ""}"><input type="file" id="${id}" data-file="${f}" accept="image/*" aria-label="${name} photo">` +
-      (p ? `<img src="${esc(p.url)}" alt="Your ${name.toLowerCase()} photo"><span class="tick">${icon("check", 18, 3)}</span>` : uploading[f] ? '<span class="spin"></span><span>Adding…</span>' : `<span class="plus">${icon("plus", 26, 2.6)}</span><span>Add a photo</span>`) +
+      (p ? `<img src="${esc(photoOf(p.path))}" alt="Your ${name.toLowerCase()} photo"><span class="tick">${icon("check", 18, 3)}</span>` : uploading[f] ? '<span class="spin"></span><span>Adding…</span>' : `<span class="plus">${icon("plus", 26, 2.6)}</span><span>Add a photo</span>`) +
       `</label><div class="under"><b>${name}</b>${p ? `<button type="button" class="link" data-pick="${id}" aria-label="Change ${name.toLowerCase()} photo">Change</button>` : ""}</div>`);
   }
   const err = $("#photoErr");

@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { chromium } from "playwright-core";
@@ -325,6 +326,24 @@ const T = {
     await tap("Close"); await see("Own container, on now"); await shot("own-people"); await tap("Rahul"); await see("Counting their ads"); await see("1 of 2 ads today, 7 in total."); await shot("own-person");
     S.failPeople = "That did not work."; await tap("Turn off"); await see("That did not work."); S.failPeople = ""; await tap("Turn off"); await see("Turned off");
     await tap("Rahul"); await shot("own-off"); await tap("Delete for good"); await see("You can't undo this."); await shot("own-delete"); await tap("Keep"); await gone("You can't undo this."); await tap("Rahul"); await tap("Delete for good"); await see("You can't undo this."); await tap("Delete for good"); await gone("You can't undo this."); await gone("Rahul");
+  },
+  // The page friends really use: another site than the server. Every picture, video and step has to work from there too.
+  async shared() {
+    const out = path.join(TMP, "page-" + Date.now());
+    execFileSync(process.execPath, [new URL("../../deploy/cloud/app-page.mjs", import.meta.url).pathname.replace(/^\/(\w:)/, "$1"), out, URL0.slice(0, -1).replace("127.0.0.1", "localhost")]);
+    const csp = JSON.parse(fs.readFileSync(path.join(out, "staticwebapp.config.json"))).globalHeaders["content-security-policy"].replaceAll("http://127.0.0.1:*", "http://localhost:*");
+    const kind = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".png": "image/png", ".webmanifest": "application/manifest+json" };
+    const site = http.createServer((q, r) => { const f = path.join(out, new URL(q.url, "http://x").pathname.replace(/\/$/, "/index.html")); if (!fs.existsSync(f)) return r.writeHead(404).end(); r.writeHead(200, { "content-type": kind[path.extname(f)], "content-security-policy": csp }).end(fs.readFileSync(f)); }).listen(PORT + 100);
+    box.page = "http://127.0.0.1:" + (PORT + 100);
+    try {
+      const S = fresh({ speed: { writing: 300, clip: 5000, joining: 300, credits: 100 } }); account(S, "My Google 1");
+      await phone(S, { invited: false }); await page.goto(box.page); await page.locator("#lgId").fill("x-1"); await page.locator("#lgPw").fill("good"); await tap("Sign in"); await see("48 credits"); await tap("Next");
+      const loads = (sel) => page.waitForFunction((s) => { const i = document.querySelector(s); return i && (i.naturalWidth > 0 || i.readyState >= 1); }, sel, { timeout: 9000 });
+      await page.setInputFiles("#file-productPhoto", PRODUCT); await loads('[data-photo="productPhoto"] img'); await page.setInputFiles("#file-modelPhoto", MODEL); await loads('[data-photo="modelPhoto"] img');
+      await page.reload(); await loads('[data-photo="productPhoto"] img'); await tap("Next"); await page.locator("#productName").fill("Cream"); await page.locator("#productDescription").fill("Night cream for soft skin"); await tap("Next");
+      await page.locator("#speech").fill("Soft skin in a week"); await tap("Write my script"); await see("Happy with the script?"); await tap("Make my ad"); await see("Now making clip 1 of 2."); await loads(".ring img"); await see("Now making clip 2 of 2."); await see("Your ad is ready"); await loads(".player video");
+      await tap("My ads"); await loads("a.ad video");
+    } finally { box.page = null; site.close(); site.closeAllConnections(); }
   },
   async edges() {
     const S = withPhotos(fresh()); account(S, "My Google 1");
