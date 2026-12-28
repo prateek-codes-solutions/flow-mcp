@@ -353,13 +353,13 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
 
 async function main() {
   const app = await createApp();
-  const { port, home } = app.config;
+  const { port, host, home } = app.config;
   const failed = await new Promise<Error | null>((ok) => {
     app.server.once("error", ok);
-    app.server.listen(port, "127.0.0.1", () => ok(null));
+    app.server.listen(port, host, () => ok(null));
   });
   if (failed) {
-    console.error(`UGC Ad Maker Cloud could not start on 127.0.0.1:${port}: ${failed.message}`);
+    console.error(`UGC Ad Maker Cloud could not start on ${host}:${port}: ${failed.message}`);
     process.exit(1);
   }
   const note = (what: string, e: unknown) => {

@@ -70,3 +70,9 @@ test("nobody needs a sign-in, and Antigravity is never named", async () => {
   assert.equal(plainWriter("Antigravity's answer was bad. Antigravity failed, asking Antigravity"), "The script writer's answer was bad. The script writer failed, asking the script writer");
   assert.ok(readFileSync(new URL("../Save Gemini Key.cmd", import.meta.url), "utf8").includes("gemini-script.js"));
 });
+
+test("the app listens on this machine only unless the setup says otherwise", async () => {
+  const { loadConfig } = await import("../dist/cloud/config.js");
+  assert.equal(loadConfig({}).host, "127.0.0.1");
+  assert.equal(loadConfig({ UGC_CLOUD_HOST: "0.0.0.0" }).host, "0.0.0.0");
+});

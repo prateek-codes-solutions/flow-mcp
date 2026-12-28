@@ -5,6 +5,8 @@ import { join } from "node:path";
 export interface Config {
   home: string;
   port: number;
+  // UGC_CLOUD_HOST: 127.0.0.1 behind Caddy or ngrok on the same machine; 0.0.0.0 where the proxy is outside the machine.
+  host: string;
   publicUrl: string;
   maxJobs: number;
   // UGC_CLOUD_ADS_PER_DAY: ads one person can make in a calendar day (the server's clock). 0 = no limit.
@@ -24,6 +26,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     home: env.UGC_CLOUD_HOME ?? (root ? "/var/lib/ugc-cloud" : join(homedir(), ".ugc-cloud")),
     port,
+    host: env.UGC_CLOUD_HOST?.trim() || "127.0.0.1",
     publicUrl: (env.UGC_CLOUD_PUBLIC_URL ?? `http://127.0.0.1:${port}`).replace(/\/+$/, ""),
     maxJobs: Math.max(1, num(env.UGC_CLOUD_MAX_JOBS, 2)),
     adsPerDay: Math.max(0, Math.floor(num(env.UGC_CLOUD_ADS_PER_DAY, 2))),

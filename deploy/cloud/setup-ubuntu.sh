@@ -20,6 +20,8 @@
 #   --repo URL         git repo to install from (default: the GitHub fork; a re-run keeps the current one)
 #   --branch NAME      branch to install (default: main; a re-run keeps the current one)
 #   --no-caddy         VPS without Caddy and HTTPS (tests)
+#   --sandbox          Azure Container Apps sandbox: like --instabox (its proxy gives the port an HTTPS address)
+#   --gemini           scripts are written through the Gemini API; the Antigravity CLI is not installed
 
 set -euo pipefail
 umask 022
@@ -29,7 +31,7 @@ ENVF=/etc/ugc-cloud.env
 LOG=/var/log/ugc-cloud-setup.log
 STEPS=11
 
-REPO="" BRANCH="" DOMAIN="" SSLIP=0 CADDY=1 INSTABOX=0 URL_ARG="" URL_GIVEN=0
+REPO="" BRANCH="" DOMAIN="" SSLIP=0 CADDY=1 INSTABOX=0 GEMINI=0 URL_ARG="" URL_GIVEN=0
 WARNINGS=()
 
 if [ -t 1 ]; then C=$'\e[36m' G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' N=$'\e[0m'; else C="" G="" Y="" R="" N=""; fi
@@ -99,8 +101,10 @@ while [ $# -gt 0 ]; do
     --sslip) SSLIP=1; shift ;;
     --no-caddy) CADDY=0; shift ;;
     --instabox) INSTABOX=1; shift ;;
+    --sandbox) INSTABOX=1; mkdir -p /data; shift ;;
+    --gemini) GEMINI=1; shift ;;
     -h | --help)
-      echo "Usage: setup-ubuntu.sh --domain NAME | --sslip | --instabox [--public-url URL] [--repo URL] [--branch NAME] [--no-caddy]"
+      echo "Usage: setup-ubuntu.sh --domain NAME | --sslip | --instabox | --sandbox [--gemini] [--public-url URL] [--repo URL] [--branch NAME] [--no-caddy]"
       exit 0
       ;;
     *) die "Unknown option: $1 (try --help)" ;;
@@ -112,7 +116,7 @@ done
 # shellcheck disable=SC1091
 . /etc/os-release
 case "${ID:-}:${VERSION_ID:-}" in
-  ubuntu:22.04 | ubuntu:24.04 | debian:13) ;;
+  ubuntu:22.04 | ubuntu:24.04 | ubuntu:26.04 | debian:13) ;;
   *) die "This is ${PRETTY_NAME:-an unknown system}. The setup supports Ubuntu 22.04 and 24.04, and Debian 13 (Instabox)." ;;
 esac
 echo "=== $(date -Is) setup-ubuntu.sh $*" >>"$LOG"
@@ -237,7 +241,8 @@ ok "Branch $BRANCH at $(git -C "$APP" log -1 --format='%h %s')"
 step "Installing the Antigravity CLI (it writes the ad scripts)"
 # One root-owned binary in /usr/local/bin that every friend's agy HOME shares; ugc cannot change it.
 # update.sh refreshes it (agy's own background self-update cannot write there).
-if out=$("$APP/deploy/cloud/update.sh" agy 2>&1); then ok "$out"; else
+if [ "$GEMINI" = 1 ] || [ "$(get_env UGC_CLOUD_SCRIPTS)" = gemini ]; then GEMINI=1; ok "Not needed: scripts come from the Gemini API"
+elif out=$("$APP/deploy/cloud/update.sh" agy 2>&1); then ok "$out"; else
   echo "$out" >>"$LOG"
   if [ -x "$AGY" ]; then warn "Could not refresh the Antigravity CLI (see the log); keeping $AGY."
   else warn "The Antigravity CLI did not install (see the log). Script writing will not work until it does: run this setup again later."; fi
@@ -255,6 +260,7 @@ set_env DISPLAY :99
 set_env UGC_BACKUP_DIR "$BACKUPS"
 # Instabox's proxy cannot reach a server that listens on 127.0.0.1 only; on a VPS Caddy is in front, so 127.0.0.1.
 [ "$INSTABOX" = 1 ] && set_env UGC_CLOUD_HOST 0.0.0.0
+[ "$GEMINI" = 1 ] && set_env UGC_CLOUD_SCRIPTS gemini force
 [ -x "$AGY" ] && set_env UGC_AGY "$AGY" force
 PUBLIC_URL=$(get_env UGC_CLOUD_PUBLIC_URL)
 # Instabox pauses a machine after 30 idle minutes. The app runs this every 60 s while a job is active. An activity lease
@@ -420,7 +426,8 @@ if [ "$SYSTEMD" = 1 ]; then
 else
   printf '  %-18s %s\n' supervise.sh "$("$APP/deploy/cloud/supervise.sh" status 2>/dev/null || true)"
 fi
-if [ -x "$AGY" ]; then echo "  Antigravity CLI    $AGY"; else echo "  Antigravity CLI    ${R}MISSING: script writing will not work${N}"; fi
+if [ "$GEMINI" = 1 ]; then echo "  Scripts            Gemini API (key: $DATA/.flow-mcp/gemini-key)"
+elif [ -x "$AGY" ]; then echo "  Antigravity CLI    $AGY"; else echo "  Antigravity CLI    ${R}MISSING: script writing will not work${N}"; fi
 echo
 echo "  Address:     $PUBLIC_URL"
 echo "  First steps: sudo ugc-admin user add Priya          (prints Priya's invite link)"
