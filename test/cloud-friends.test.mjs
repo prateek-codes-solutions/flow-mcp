@@ -62,6 +62,7 @@ test("adding a friend makes a private container for them; off, on, password, del
   const [box] = az.boxes.values();
   assert.partialDeepStrictEqual(a.body, { login: "asha-1234", password: "pw", url: "https://app.test" }, "friends are sent to the shared app page");
   assert.deepEqual(box.did, ["setup", `https://${box.id}.box.test`, name, "https://app.test"]);
+  assert.deepEqual(box.labels, { app: "ugc-friend", name: name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") });
   assert.equal(box.egressPolicy.trafficInspection, "None");
   assert.equal(box.port.activationMode, "OnDemand");
   assert.deepEqual(box.lifecycle, { autoSuspendPolicy: { enabled: true, interval: 180, mode: "Memory" }, autoDeletePolicy: { enabled: false } });

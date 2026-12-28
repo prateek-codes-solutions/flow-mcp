@@ -123,7 +123,8 @@ export class Friends {
               // None: Azure must never open the friend's encrypted traffic (their Google password goes through it).
               egressPolicy: { defaultAction: "Allow", trafficInspection: "None" },
               entrypoint: [APP, "boot"],
-              labels: { app: "ugc-friend" },
+              // name=vivek: reachable by `aca sandbox exec --group ugc-friends -l name=vivek`, like the owner's name=prateek.
+              labels: { app: "ugc-friend", name: name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "friend" },
               lifecycle: { autoSuspendPolicy: { enabled: true, interval: 180, mode: "Memory" }, autoDeletePolicy: { enabled: false } },
               resources: { cpu: "1000m", memory: "2048Mi", disk: "20480Mi" },
               sourcesRef: { diskImage: { id: this.cfg.image, isPublic: false } },
