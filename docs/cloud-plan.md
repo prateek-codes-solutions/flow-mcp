@@ -27,6 +27,7 @@ Env:
 - `UGC_CLOUD_PORT`: default 8900, bound to 127.0.0.1.
 - `UGC_CLOUD_PUBLIC_URL`: for example `https://ugc.example.com`.
 - `UGC_CLOUD_MAX_JOBS`: default 2.
+- `UGC_CLOUD_ADS_PER_DAY`: ads one person can start in a calendar day, default 2, 0 = no limit.
 - `UGC_CLOUD_CDP_BASE`: default 9400. Each account gets `base + accountId`.
 - `UGC_CLOUD_HTTP_BASE`: default 9600. Each account's worker uses `base + accountId`.
 - `DISPLAY`: default `:99`.
@@ -73,7 +74,7 @@ Rules for all routes:
 ```
 POST /api/invite/accept        {token}            -> sets cookie; {user:{id,name}}        (rate-limited per IP)
 POST /api/logout                                  -> clears cookie
-GET  /api/me                                      -> {user, brands:[{id,name}], entitlement:{adsLeft, until}, agy:{signedIn, email|null}}
+GET  /api/me                                      -> {user, brands:[{id,name}], entitlement:{adsLeft, until, today:{used, limit|null, left|null, resetsAt}}, agy:{signedIn, email|null}}
 POST /api/codes/redeem         {code}             -> {entitlement}                        (rate-limited: 5/min/user, 20/day/IP)
 GET  /api/brands/:id/accounts                     -> {accounts:[{id,label,position,signedIn,credits,checked,message,busy}]}
 POST /api/brands/:id/accounts  {label}            -> {account}   (friend adds a Google account slot to their brand)
@@ -82,7 +83,10 @@ POST /api/accounts/:id/check                      -> {account}   (flow_status ->
 POST /api/upload?kind=product|model  (raw image body, max 20 MB, JPG/PNG/WEBP sniffed from bytes) -> {path:"<opaque id>", url}
 POST /api/jobs  {brandId, length:16|32, resolution:"360p"|"720p", language, productName, productDescription, speech,
                  productPhoto, modelPhoto}        -> {job}   (phase "writing"; needs entitlement + agy signed in + enough signed-in accounts)
-POST /api/jobs/:id/confirm                        -> {job}   (charges entitlement, then queues generation)
+POST /api/jobs/:id/confirm                        -> {job, accounts, entitlement}   (charges entitlement, then queues generation; every /api/jobs/:id answer has this shape)
+POST /api/jobs/:id/script {lines}                 -> same    (the user's own words, before confirm)
+POST /api/jobs/:id/rewrite                        -> same    (a new script, before confirm)
+POST /api/accounts/:id/rename {label}             -> {account}
 POST /api/jobs/:id/cancel                         -> {job}   (only before generation starts or between clips)
 GET  /api/jobs                                    -> {jobs:[...]}   (newest first, last 50)
 GET  /api/jobs/:id                                -> {job}   (poll every 3 s while active)
@@ -123,7 +127,7 @@ Generalises `chooseAccounts` in `src/ugc-plan.ts`:
 - Candidates: the brand's accounts that are signed in, not busy, and have enough credits (when known). They are taken in rotation, starting after `last_used`.
 - If there aren't enough accounts, the error says exactly what's missing.
 
-Same STOP RULE as the desktop app: on "unusual activity", a rate limit, a CAPTCHA, a policy refusal or a credit mismatch, stop the job. No retries, no switching accounts.
+Same STOP RULE as the desktop app: on "unusual activity", a rate limit, a CAPTCHA, a policy refusal or a credit mismatch, generate nothing more. No retries, no switching accounts. When earlier clips were already made, the ad is finished with those (`job.partial`).
 
 ## Workstreams, file ownership, branches
 

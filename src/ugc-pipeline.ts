@@ -353,6 +353,8 @@ export async function makeClip(
     dest: string;
     log: Log;
     pauseSafe?: boolean;
+    // Called once, the moment Flow has made the clip (so its credits are gone), before anything else can fail.
+    charged?(credits: number): void;
   },
   onWait: (job: Obj, pct: number | null) => void,
 ): Promise<{ credits: number }> {
@@ -389,6 +391,7 @@ export async function makeClip(
     onWait(job, Number.isFinite(pct) ? pct : null);
   }
   if (job.status !== "done") throw new Error(job.error ? `Flow said: "${job.error}"` : `Flow ended the clip with status "${job.status}"`);
+  o.charged?.(typeof job.credits === "number" ? job.credits : cost);
   if (typeof job.credits === "number" && job.credits !== cost) throw new Error(`Flow charged ${job.credits} credits for this clip instead of the planned ${cost}`);
   const file = (job.files as string[] | undefined)?.[0];
   if (!file || !existsSync(file)) throw new Error("Flow finished the clip but the video file was not downloaded");

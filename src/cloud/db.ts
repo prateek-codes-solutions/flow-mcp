@@ -23,6 +23,9 @@ const MIGRATIONS = [
      charged INTEGER NOT NULL DEFAULT 0, refunded INTEGER NOT NULL DEFAULT 0, result TEXT NULL, error TEXT NULL, progress TEXT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL);
    CREATE INDEX jobs_user ON jobs(user_id, created);
    CREATE INDEX jobs_status ON jobs(status);`,
+  // When the ad was started (confirmed); NULL when it never was, or ended with nothing spent. This is what the daily limit counts.
+  `ALTER TABLE jobs ADD COLUMN confirmed INTEGER NULL;
+   UPDATE jobs SET confirmed = created WHERE status = 'done' OR credits_used > 0 OR charged = 1;`,
 ];
 
 export function openDb(file: string): Db {

@@ -39,6 +39,27 @@ export function entitlement(db: Db, userId: number): Entitlement {
   return { adsLeft: Number(r?.ads_left ?? 0), until: Number(r?.until ?? 0) };
 }
 
+export interface Today {
+  used: number;
+  limit: number | null;
+  left: number | null;
+  resetsAt: number;
+}
+
+// Ads this person started today, by the server's own calendar day. An ad that ended with nothing spent does not count.
+export function today(db: Db, userId: number, limit: number, now = Date.now()): Today {
+  const day = new Date(now);
+  day.setHours(0, 0, 0, 0);
+  const from = day.getTime();
+  day.setDate(day.getDate() + 1);
+  const used = Number(one(db, "SELECT COUNT(*) AS n FROM jobs WHERE user_id = ? AND confirmed >= ?", userId, from)!.n);
+  return { used, limit: limit || null, left: limit ? Math.max(0, limit - used) : null, resetsAt: day.getTime() };
+}
+
+export function checkToday(db: Db, userId: number, limit: number): void {
+  if (today(db, userId, limit).left === 0) throw new HttpError(429, `You have made ${limit === 1 ? "your ad" : `your ${limit} ads`} for today. You can make more tomorrow.`);
+}
+
 export const canMakeAd = (e: Entitlement, now = Date.now()) => e.until > now || e.adsLeft > 0;
 
 export function createCodes(db: Db, o: { kind: "ads" | "days"; amount: number; count: number; expires: number | null; note: string | null }): string[] {

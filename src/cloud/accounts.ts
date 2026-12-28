@@ -1,7 +1,7 @@
 // UGC Ad Maker Cloud: brand Google accounts, one flow-mcp worker each, and which accounts an ad runs on.
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { McpWorker, errText, type Log, type Worker } from "../ugc-pipeline.js";
+import { McpWorker, errText, patient, type Log, type Worker } from "../ugc-pipeline.js";
 import { clipCost, clipPlan, type Length, type Resolution } from "../ugc-plan.js";
 import type { Config } from "./config.js";
 import { all, one, run, type Db, type Row } from "./db.js";
@@ -35,6 +35,8 @@ export class Accounts implements AccountsApi {
   // Accounts a running job is generating on. One job per account at a time.
   readonly busy = new Set<number>();
   private workers = new Map<number, Worker & { close?(): void }>();
+  // Credit readings under way (after a sign-in). ready() waits for them, so an ad never shares the page with one.
+  private readings = new Map<number, Promise<void>>();
 
   // Flow shows its signed-in address for a moment before it moves a signed-out visitor to /about, so "signed in" must hold.
   static confirmMs = 5_000;
@@ -83,6 +85,16 @@ export class Accounts implements AccountsApi {
     return this.get(id)!;
   }
 
+  rename(id: number, label: string): AccountView {
+    run(this.db, "UPDATE accounts SET label = ? WHERE id = ?", label, id);
+    return this.get(id)!;
+  }
+
+  // A clip was made: its price comes off at once, without asking Google. Every ad reads the real number before it starts.
+  spend(id: number, credits: number): void {
+    run(this.db, "UPDATE accounts SET credits = MAX(0, credits - ?) WHERE id = ? AND credits IS NOT NULL", credits, id);
+  }
+
   usedByActiveJob(id: number): boolean {
     return this.isBusy(id) || all(this.db, "SELECT accounts FROM jobs WHERE status = 'active' AND accounts IS NOT NULL").some((j) => (JSON.parse(j.accounts) as number[]).includes(id));
   }
@@ -111,6 +123,11 @@ export class Accounts implements AccountsApi {
 
   // B starts the account's Chrome. Until that exists (or if it fails) flow-mcp launches Chrome itself.
   async ready(id: number): Promise<void> {
+    await this.readings.get(id);
+    await this.chrome(id);
+  }
+
+  private async chrome(id: number): Promise<void> {
     try {
       await this.ext.ensureChrome(id);
     } catch (e) {
@@ -134,8 +151,8 @@ export class Accounts implements AccountsApi {
 
   markUsed = (ids: number[]) => ids.forEach((id) => run(this.db, "UPDATE accounts SET last_used = ? WHERE id = ?", Date.now(), id));
 
-  // detailed:false never opens Flow's account panel, so credits are only stored when the answer happens to carry them;
-  // a job's own check before generating always reads them.
+  // detailed:false never opens Flow's account panel. The credits are read afterwards, in the background, only when they
+  // are needed: a new sign-in (perhaps another Google account), never read, or too few for an ad (Google adds more monthly).
   async check(id: number): Promise<AccountView> {
     if (!this.row(id)) throw new HttpError(404, "That account was not found.");
     if (this.isBusy(id)) throw new HttpError(409, "This account is making an ad right now. Check it again when the ad is finished.");
@@ -148,16 +165,35 @@ export class Accounts implements AccountsApi {
         flow = await status();
       }
       const signedIn = flow.signedIn === true;
+      const before = this.get(id);
+      const read = signedIn && (!before?.signedIn || before.credits === null || before.credits < clipCost(16, "720p"));
       this.update(id, {
         signedIn,
+        ...(signedIn && !before?.signedIn ? { credits: null } : {}),
         checked: true,
         message: signedIn ? null : "Not signed in to Google Flow. Tap Sign in.",
         ...(typeof flow.credits_remaining === "number" ? { credits: flow.credits_remaining } : {}),
       });
+      if (read) this.readings.set(id, this.readCredits(id).finally(() => this.readings.delete(id)));
     } catch (e) {
       this.update(id, { checked: true, message: `Could not check this account: ${errText(e)}` });
     }
     return this.get(id)!;
+  }
+
+  // Resolves when no credit reading is under way for this account.
+  settled = async (id: number) => void (await this.readings.get(id));
+
+  // Flow shows the credits only inside a project. Best effort: without them the account still works.
+  private async readCredits(id: number): Promise<void> {
+    try {
+      const w = this.worker(id);
+      await patient(w, "flow_new_project", { title: "UGC credits" }, true);
+      const flow = ((await w.call("flow_status", {})).flow ?? {}) as Record<string, unknown>;
+      if (typeof flow.credits_remaining === "number") this.update(id, { credits: flow.credits_remaining, checked: true });
+    } catch (e) {
+      this.log(`account ${id}: credits not read: ${errText(e)}`);
+    }
   }
 
   // Brand-scoped choice (generalises chooseAccounts in src/ugc-plan.ts): 16 s runs on ONE account, 32 s puts its second

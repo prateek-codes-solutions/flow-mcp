@@ -11,7 +11,7 @@ import { inside, readBody, sendFile } from "../server.js";
 import { errText, levels, probe, runAgy, type Log, type Media } from "../ugc-pipeline.js";
 import { Accounts, type MakeWorker } from "./accounts.js";
 import { RateLimit, SESSION_MS, acceptInvite, clientIp, cookieHeader, endSession, ownsBrand, readCookie, sessionUser, userBrands } from "./auth.js";
-import { entitlement, redeem } from "./codes.js";
+import { entitlement, redeem, today } from "./codes.js";
 import { config as defaultConfig, type Config } from "./config.js";
 import { openDb, type Db } from "./db.js";
 import { JOB_ID, Jobs, UPLOAD_ID, type CloudAgy } from "./jobs.js";
@@ -116,6 +116,19 @@ export async function createApp(o: AppOptions = {}): Promise<App> {
     return a;
   };
 
+  const rights = (user: User) => ({ ...entitlement(db, user.id), today: today(db, user.id, config.adsPerDay) });
+  // Everything that changes while an ad is made, in one answer: the ad, its brand's accounts (credits), the ads left.
+  const live = (user: User, job: ReturnType<Jobs["get"]>) => ({ job, accounts: accounts.list(job.brandId), entitlement: rights(user) });
+  // Every script is a run of the owner's Antigravity, and scripts cost the user nothing.
+  const scriptLimit = (user: User) => {
+    if (!limits.hit(`script:${user.id}`, 20, 3_600_000)) throw new HttpError(429, "That is a lot of scripts in one hour. Please wait a while and try again.");
+  };
+  const label = (v: unknown) => {
+    if (typeof v !== "string" || !v.trim()) throw new HttpError(400, "Please give the account a name.");
+    if (v.trim().length > 100) throw new HttpError(400, "That name is too long (at most 100 characters).");
+    return v.trim();
+  };
+
   add("POST", /^\/api\/logout$/, ({ req, res }) => {
     endSession(db, readCookie(req));
     res.setHeader("set-cookie", cookieHeader(req, "", 0));
@@ -128,27 +141,31 @@ export async function createApp(o: AppOptions = {}): Promise<App> {
     } catch (e) {
       log(`agyStatus: ${errText(e)}`);
     }
-    json(200, { user, brands: userBrands(db, user.id), entitlement: entitlement(db, user.id), agy });
+    json(200, { user, brands: userBrands(db, user.id), entitlement: rights(user), agy });
   });
   add("POST", /^\/api\/codes\/redeem$/, async ({ req, user, body, json }) => {
     if (!limits.hit(`redeem-user:${user.id}`, 5, 60_000) || !limits.hit(`redeem-ip:${clientIp(req)}`, 20, 86_400_000))
       throw new HttpError(429, "Too many tries. Wait a minute and try again.");
     const { code } = await body();
-    json(200, { entitlement: redeem(db, user.id, String(code ?? "")) });
+    redeem(db, user.id, String(code ?? ""));
+    json(200, { entitlement: rights(user) });
   });
   add("GET", /^\/api\/brands\/(\d+)\/accounts$/, ({ user, params, json }) => json(200, { accounts: accounts.list(brandOf(user, params[0])) }));
   add("POST", /^\/api\/brands\/(\d+)\/accounts$/, async ({ user, params, body, json }) => {
     const brand = brandOf(user, params[0]);
-    const { label } = await body();
-    if (typeof label !== "string" || !label.trim()) throw new HttpError(400, "Please give the account a name, such as its Gmail address.");
-    if (label.trim().length > 100) throw new HttpError(400, "That name is too long (at most 100 characters).");
-    json(200, { account: accounts.add(brand, label.trim()) });
+    json(200, { account: accounts.add(brand, label((await body()).label)) });
   });
+  add("POST", /^\/api\/accounts\/(\d+)\/rename$/, async ({ user, params, body, json }) => json(200, { account: accounts.rename(accountOf(user, params[0]).id, label((await body()).label)) }));
   add("DELETE", /^\/api\/accounts\/(\d+)$/, ({ user, params, json }) => {
     accounts.remove(accountOf(user, params[0]).id);
     json(200, {});
   });
-  add("POST", /^\/api\/accounts\/(\d+)\/check$/, async ({ user, params, json }) => json(200, { account: await accounts.check(accountOf(user, params[0]).id) }));
+  add("POST", /^\/api\/accounts\/(\d+)\/check$/, async ({ user, params, json }) => {
+    const { id } = accountOf(user, params[0]);
+    await accounts.check(id);
+    await accounts.settled(id);
+    json(200, { account: accounts.get(id) });
+  });
   add("POST", /^\/api\/upload$/, async ({ req, res, user }) => {
     const kind = new URL(req.url ?? "/", "http://x").searchParams.get("kind");
     if (kind !== "product" && kind !== "model") throw new HttpError(400, "Unknown photo type.");
@@ -175,11 +192,20 @@ export async function createApp(o: AppOptions = {}): Promise<App> {
     log(`upload user ${user.id}: ${id} (${body.length} bytes)`);
     json(res, 200, { path: id, url: `/media/uploads/${id}` });
   });
-  add("POST", /^\/api\/jobs$/, async ({ user, body, json }) => json(200, { job: await jobs.create(user, await body()) }));
+  add("POST", /^\/api\/jobs$/, async ({ user, body, json }) => {
+    scriptLimit(user);
+    json(200, live(user, await jobs.create(user, await body())));
+  });
   add("GET", /^\/api\/jobs$/, ({ user, json }) => json(200, { jobs: jobs.list(user) }));
-  add("GET", /^\/api\/jobs\/([^/]+)$/, ({ user, params, json }) => json(200, { job: jobs.get(user, params[0]) }));
-  add("POST", /^\/api\/jobs\/([^/]+)\/confirm$/, ({ user, params, json }) => json(200, { job: jobs.confirm(user, params[0]) }));
-  add("POST", /^\/api\/jobs\/([^/]+)\/cancel$/, ({ user, params, json }) => json(200, { job: jobs.cancel(user, params[0]) }));
+  add("GET", /^\/api\/jobs\/([^/]+)$/, ({ user, params, json }) => json(200, live(user, jobs.get(user, params[0]))));
+  add("POST", /^\/api\/jobs\/([^/]+)\/confirm$/, ({ user, params, json }) => json(200, live(user, jobs.confirm(user, params[0]))));
+  add("POST", /^\/api\/jobs\/([^/]+)\/script$/, async ({ user, params, body, json }) => json(200, live(user, jobs.editScript(user, params[0], (await body()).lines))));
+  add("POST", /^\/api\/jobs\/([^/]+)\/rewrite$/, ({ user, params, json }) => {
+    jobs.get(user, params[0]);
+    scriptLimit(user);
+    json(200, live(user, jobs.rewrite(user, params[0])));
+  });
+  add("POST", /^\/api\/jobs\/([^/]+)\/cancel$/, ({ user, params, json }) => json(200, live(user, jobs.cancel(user, params[0]))));
   // Media: the path is only ever an id matched by a strict pattern and looked up under the session user's own folder.
   add("GET", /^\/media\/uploads\/([^/]+)$/, ({ req, res, user, params }) => {
     const file = join(config.home, "uploads", String(user.id), params[0]);

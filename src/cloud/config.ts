@@ -7,6 +7,8 @@ export interface Config {
   port: number;
   publicUrl: string;
   maxJobs: number;
+  // UGC_CLOUD_ADS_PER_DAY: ads one person can make in a calendar day (the server's clock). 0 = no limit.
+  adsPerDay: number;
   cdpBase: number;
   httpBase: number;
   display: string;
@@ -24,6 +26,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     port,
     publicUrl: (env.UGC_CLOUD_PUBLIC_URL ?? `http://127.0.0.1:${port}`).replace(/\/+$/, ""),
     maxJobs: Math.max(1, num(env.UGC_CLOUD_MAX_JOBS, 2)),
+    adsPerDay: Math.max(0, Math.floor(num(env.UGC_CLOUD_ADS_PER_DAY, 2))),
     cdpBase: num(env.UGC_CLOUD_CDP_BASE, 9400),
     httpBase: num(env.UGC_CLOUD_HTTP_BASE, 9600),
     display: env.DISPLAY ?? ":99",

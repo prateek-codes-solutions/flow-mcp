@@ -5,13 +5,13 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { extname, join } from "node:path";
 import { Stop, errText, writeScript, type AgyResult, type Log, type Media } from "../ugc-pipeline.js";
-import type { Language, Length, Resolution, Script } from "../ugc-plan.js";
+import { tooLong, type Language, type Length, type Resolution, type Script } from "../ugc-plan.js";
 import type { Accounts, PlanRow } from "./accounts.js";
 import { ownsBrand } from "./auth.js";
-import { canMakeAd, charge, entitlement, giveBack } from "./codes.js";
+import { canMakeAd, charge, checkToday, entitlement, giveBack } from "./codes.js";
 import type { Config } from "./config.js";
 import { all, one, run, tx, type Db, type Row } from "./db.js";
-import { Cancelled, generate, type Phase } from "./pipeline.js";
+import { Cancelled, generate, type PartialAd, type Phase } from "./pipeline.js";
 import { HttpError, type CloudExt, type User } from "./types.js";
 
 export type CloudAgy = (args: string[], cwd: string, env: Record<string, string>) => Promise<AgyResult>;
@@ -83,7 +83,7 @@ export class Jobs {
   view(r: Row) {
     const plan = (r.plan ? JSON.parse(r.plan) : []) as PlanRow[];
     const script = r.script ? { clips: (JSON.parse(r.script) as Script).clips.map((c) => ({ line: c.line })) } : null;
-    const result = r.result ? { url: `/media/jobs/${r.id}/final.mp4`, seconds: (JSON.parse(r.result) as { seconds: number }).seconds } : null;
+    const made = r.result ? (JSON.parse(r.result) as { seconds: number; partial?: PartialAd | null }) : null;
     return {
       id: String(r.id),
       brandId: Number(r.brand_id),
@@ -98,7 +98,8 @@ export class Jobs {
       cancelling: this.running.get(String(r.id))?.cancel === true,
       refunded: r.refunded === 1,
       error: r.error ?? null,
-      result,
+      result: made && { url: `/media/jobs/${r.id}/final.mp4`, seconds: made.seconds },
+      partial: made?.partial ?? null,
       created: Number(r.created),
       updated: Number(r.updated),
     };
@@ -114,19 +115,21 @@ export class Jobs {
     this.log(id, `${phase}${clip ? ` clip ${clip}` : ""}: ${message}`);
   }
 
-  // Ends an active job. With no Flow credits spent, a charged ad is given back.
+  // Ends an active job. With no Flow credits spent, a charged ad is given back and does not count for the day.
   private end(id: string, status: "done" | "failed" | "cancelled", fields: { error?: string; result?: string; message: string }) {
     tx(this.d.db, () => {
       const r = this.row(id);
       if (!r || r.status !== "active") return;
-      const refund = status !== "done" && r.charged === 1 && Number(r.credits_used) === 0;
+      const unspent = status !== "done" && Number(r.credits_used) === 0;
+      const refund = unspent && r.charged === 1;
       if (refund) giveBack(this.d.db, Number(r.user_id));
       const note = refund ? " Your ad was given back, so it does not count." : "";
       run(
         this.d.db,
-        "UPDATE jobs SET status = ?, phase = ?, charged = ?, refunded = ?, error = ?, result = ?, progress = ?, updated = ? WHERE id = ?",
+        "UPDATE jobs SET status = ?, phase = ?, confirmed = ?, charged = ?, refunded = ?, error = ?, result = ?, progress = ?, updated = ? WHERE id = ?",
         status,
         status,
+        unspent ? null : r.confirmed,
         refund ? 0 : r.charged,
         refund ? 1 : 0,
         fields.error ? fields.error + note : null,
@@ -174,6 +177,7 @@ export class Jobs {
       modelPhoto: photo(b.modelPhoto, "model"),
     };
     if (!canMakeAd(entitlement(this.d.db, user.id))) throw new HttpError(402, "You have no ads left. Redeem a code to make more.");
+    checkToday(this.d.db, user.id, this.d.config.adsPerDay);
     let agy: { signedIn: boolean; shared?: boolean };
     try {
       agy = await this.d.ext.agyStatus(user.id);
@@ -206,12 +210,17 @@ export class Jobs {
   }
 
   private async write(id: string, userId: number, brandId: number, input: Input) {
+    const old = this.row(id)?.script as string | null; // set when this is a rewrite
     try {
       const env = this.d.ext.agyEnv(userId);
       const { script } = await writeScript({
         agy: (args, cwd) => this.d.agy(args, cwd, env),
         dir: this.dir(id),
-        input: { ...input, productPhoto: this.upload(userId, input.productPhoto), modelPhoto: this.upload(userId, input.modelPhoto) },
+        input: {
+          ...input,
+          ...(old ? { speech: `${input.speech}\n(The seller did not like this version, so write a clearly different one: ${(JSON.parse(old) as Script).clips.map((c) => `"${c.line}"`).join(" ")})` } : {}),
+          productPhoto: this.upload(userId, input.productPhoto), modelPhoto: this.upload(userId, input.modelPhoto),
+        },
         length: input.length,
         clipCount: input.length === 32 ? 4 : 2,
         log: (m) => this.log(id, m),
@@ -224,16 +233,45 @@ export class Jobs {
       run(this.d.db, "UPDATE jobs SET script = ?, plan = ?, accounts = ? WHERE id = ?", JSON.stringify(script), JSON.stringify(choice.plan), JSON.stringify(choice.accounts), id);
       this.progress(id, "confirm", null, `Check the script and the cost (${choice.total} credits), then confirm`);
     } catch (e) {
-      this.fail(id, e);
+      if (!old) return this.fail(id, e);
+      this.log(id, `rewrite failed: ${errText(e)}`);
+      this.progress(id, "confirm", null, "A new script could not be written, so this is the one you had. You can change the words yourself.");
     }
   }
 
-  confirm(user: User, id: string) {
+  private confirming(user: User, id: string): Row {
     const r = this.own(user, id);
     if (r.status !== "active" || r.phase !== "confirm") throw new HttpError(409, "This ad is not waiting for your OK.");
+    return r;
+  }
+
+  // The user's own words in place of the written ones, one line per clip, still short enough to say in time.
+  editScript(user: User, id: string, lines: unknown) {
+    const r = this.confirming(user, id);
+    const script = JSON.parse(r.script) as Script;
+    if (!Array.isArray(lines) || lines.length !== script.clips.length) throw new HttpError(400, "The script did not arrive complete. Please try again.");
+    script.clips.forEach((c, i) => (c.line = text(lines[i], "every part of the script", 400).replace(/\s+/g, " ")));
+    const long = tooLong(script)[0];
+    if (long) throw new HttpError(400, `Part ${long.clip} is too long to say in ${long.seconds} seconds: it has ${long.words} words, and at most ${long.limit} fit.`);
+    run(this.d.db, "UPDATE jobs SET script = ?, updated = ? WHERE id = ?", JSON.stringify(script), Date.now(), id);
+    this.log(id, `script edited: ${JSON.stringify(script.clips.map((c) => c.line))}`);
+    return this.view(this.row(id)!);
+  }
+
+  rewrite(user: User, id: string) {
+    const r = this.confirming(user, id);
+    this.progress(id, "writing", null, "Writing a new script (about a minute)");
+    this.writing.add(id);
+    void this.write(id, user.id, Number(r.brand_id), JSON.parse(r.input) as Input).finally(() => this.writing.delete(id));
+    return this.view(this.row(id)!);
+  }
+
+  confirm(user: User, id: string) {
+    this.confirming(user, id);
     tx(this.d.db, () => {
+      checkToday(this.d.db, user.id, this.d.config.adsPerDay);
       const charged = charge(this.d.db, user.id);
-      run(this.d.db, "UPDATE jobs SET charged = ?, phase = 'queued', updated = ? WHERE id = ?", charged, Date.now(), id);
+      run(this.d.db, "UPDATE jobs SET charged = ?, confirmed = ?, phase = 'queued', updated = ? WHERE id = ?", charged, Date.now(), Date.now(), id);
     });
     this.progress(id, "queued", null, "Waiting for a free slot to start");
     this.pump();
@@ -287,11 +325,15 @@ export class Jobs {
       account: (a, s) => this.d.accounts.update(a, s),
       media: this.d.media,
       progress: (phase, clip, message) => this.progress(id, phase, clip, message),
-      spent: (credits) => run(this.d.db, "UPDATE jobs SET credits_used = credits_used + ?, updated = ? WHERE id = ?", credits, Date.now(), id),
+      spent: (account, credits) =>
+        tx(this.d.db, () => {
+          run(this.d.db, "UPDATE jobs SET credits_used = credits_used + ?, updated = ? WHERE id = ?", credits, Date.now(), id);
+          this.d.accounts.spend(account, credits);
+        }),
       cancelled: () => live.cancel,
       log: (m) => this.log(id, m),
     })
-      .then(({ seconds }) => this.end(id, "done", { result: JSON.stringify({ seconds }), message: `Your ${seconds}-second ad is ready.` }))
+      .then(({ seconds, partial }) => this.end(id, "done", { result: JSON.stringify({ seconds, partial }), message: `Your ${seconds}-second ad is ready.` }))
       .catch((e) => (e instanceof Cancelled ? this.end(id, "cancelled", { message: "Cancelled before the next clip." }) : this.fail(id, e)))
       .finally(() => {
         for (const a of ids) this.d.accounts.busy.delete(a);

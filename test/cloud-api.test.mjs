@@ -41,7 +41,7 @@ describe("invites and sessions", () => {
     const r = await me.call("GET", "/api/me");
     assert.equal(r.status, 200);
     assert.deepEqual(r.body.user, { id: me.id, name: "Asha" });
-    assert.deepEqual(r.body.entitlement, { adsLeft: 0, until: 0 });
+    assert.partialDeepStrictEqual(r.body.entitlement, { adsLeft: 0, until: 0, today: { used: 0, limit: 2, left: 2 } });
     assert.deepEqual(r.body.agy, { signedIn: true, email: "friend@example.com" });
     assert.deepEqual(r.body.brands, []);
   });
@@ -163,7 +163,7 @@ describe("codes", () => {
     const [ads] = createCodes(t.app.db, { kind: "ads", amount: 3, count: 1, expires: null, note: null });
     const r = await me.call("POST", "/api/codes/redeem", { code: ads.toLowerCase().replace(/-/g, "") });
     assert.equal(r.status, 200, JSON.stringify(r.body));
-    assert.deepEqual(r.body.entitlement, { adsLeft: 3, until: 0 });
+    assert.partialDeepStrictEqual(r.body.entitlement, { adsLeft: 3, until: 0, today: { used: 0, limit: 2, left: 2 } });
     const twice = await me.call("POST", "/api/codes/redeem", { code: ads });
     assert.equal(twice.status, 400);
     assert.match(twice.body.error, /already used/);

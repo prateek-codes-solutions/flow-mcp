@@ -149,7 +149,7 @@ describe("jobs end to end (fake Flow, real trims and join)", () => {
     const asm = t.flow.calls.find((c) => c[1] === "flow_assemble");
     assert.deepEqual(asm[2].clips, [join(t.home, "jobs", id, "scene-01.mp4"), join(t.home, "jobs", id, "scene-02.mp4")]);
     assert.deepEqual(asm[2].transition, { type: "dissolve", seconds: 0.2 });
-    assert.ok(t.app.accounts.get(ids[0]).checked && t.app.accounts.get(ids[0]).credits === 500, "credits read before generating");
+    assert.ok(t.app.accounts.get(ids[0]).checked && t.app.accounts.get(ids[0]).credits === 484, "500 read before generating, 16 taken off");
     assert.ok(t.app.db.prepare("SELECT last_used FROM accounts WHERE id = ?").get(ids[0]).last_used > 0);
     assert.equal(t.app.accounts.isBusy(ids[0]), false);
     assert.match(readFileSync(join(t.home, "jobs", id, "log.txt"), "utf8"), /DONE/);
@@ -212,25 +212,30 @@ describe("refusals before anything starts", () => {
 });
 
 describe("STOP RULE and refunds", () => {
-  test("unusual activity on clip 2 stops at once: no retry, no other account, no refund (credits were spent)", async () => {
-    const t = await start({ flow: { failAt: 2 } });
-    const { me, brand, ids, ph } = await ready(t, { accounts: ["a", "b"] });
-    const id = (await me.call("POST", "/api/jobs", form(brand, ph, { length: 32 }))).body.job.id;
-    await until(me, id, (j) => j.phase === "confirm", "confirm");
-    await me.call("POST", `/api/jobs/${id}/confirm`);
-    const end = await until(me, id, (j) => j.status !== "active", "failed");
-    assert.equal(end.status, "failed");
-    assert.equal(end.phase, "failed");
-    assert.match(end.error, /^Clip 2 on a: Flow said: "We noticed some unusual activity" The ad was stopped here so no more credits are spent; nothing was retried. Google has paused this account/);
-    const tools = t.flow.calls.map((c) => c[1]);
-    assert.equal(tools.filter((x) => x === "flow_generate").length, 2);
-    assert.ok(!tools.includes("flow_retry") && !tools.includes("flow_assemble"));
-    assert.deepEqual(t.flow.calls.at(-1).slice(0, 2), [ids[0], "flow_wait"], "nothing was called after the failure");
-    assert.equal(end.creditsUsed, 10);
-    assert.equal(end.refunded, false);
-    assert.equal(ads(t, me.id).ads_left, 0, "not given back: clip 1 spent credits");
-    assert.match(t.app.accounts.get(ids[0]).message, /paused this account for unusual activity/);
-    assert.equal(t.app.accounts.isBusy(ids[0]), false);
+  test("a later clip fails: nothing more is generated, and the ad is finished with the clips that worked", async () => {
+    for (const [length, failAt, made] of [[16, 2, 1], [32, 2, 1], [32, 4, 3]]) {
+      const t = await start({ flow: { failAt } });
+      const { me, brand, ids, ph } = await ready(t, { accounts: ["a", "b"] });
+      const id = (await me.call("POST", "/api/jobs", form(brand, ph, { length }))).body.job.id;
+      await until(me, id, (j) => j.phase === "confirm", "confirm");
+      await me.call("POST", `/api/jobs/${id}/confirm`);
+      const end = await until(me, id, (j) => j.status !== "active", "finished");
+      const spent = [10, 6, 10].slice(0, made).reduce((x, y) => x + y);
+      assert.equal(end.status, "done", end.error);
+      const { reason, ...partial } = end.partial;
+      assert.deepEqual(partial, { made, planned: length / 8, seconds: spent });
+      assert.match(reason, new RegExp(`^Clip ${failAt} on [ab]: Flow said: "We noticed some unusual activity" Google has paused this account`));
+      assert.ok(existsSync(join(t.home, "jobs", id, "final.mp4")));
+      assert.equal(t.flow.calls.filter((c) => c[1] === "flow_generate").length, failAt, "nothing generated after the failure, no retry");
+      const asm = t.flow.calls.filter((c) => c[1] === "flow_assemble");
+      assert.equal(asm.length, 1);
+      assert.equal(asm[0][2].clips.length, made);
+      assert.equal(end.creditsUsed, spent);
+      assert.equal(ads(t, me.id).ads_left, 0, "an ad was made, so it counts");
+      const failed = ids[failAt > 2 ? 1 : 0];
+      assert.match(t.app.accounts.get(failed).message, /paused this account for unusual activity/);
+      assert.equal(t.app.accounts.isBusy(failed), false);
+    }
   });
 
   test("a failure before any credits are spent gives the ad back", async () => {
@@ -262,6 +267,107 @@ describe("STOP RULE and refunds", () => {
     assert.match(end.error, /is signed out of Google Flow.*Nothing was spent/);
     assert.equal(t.app.accounts.get(ids[0]).signedIn, false);
     assert.equal(ads(t, me.id).ads_left, 1);
+  });
+});
+
+describe("live credits, daily limit, script edits", () => {
+  test("a clip's price comes off its account as soon as the clip is made, in the same answer as the ad", async () => {
+    let release;
+    const held = new Promise((r) => (release = r));
+    const t = await start({ flow: { gate: (k) => (k === 2 ? held : null) } });
+    const { me, brand, ph } = await ready(t);
+    const id = (await me.call("POST", "/api/jobs", form(brand, ph))).body.job.id;
+    await until(me, id, (j) => j.phase === "confirm", "confirm");
+    await me.call("POST", `/api/jobs/${id}/confirm`);
+    await until(me, id, (j) => j.progress.clip === 2, "clip 2 under way");
+    const mid = (await me.call("GET", `/api/jobs/${id}`)).body;
+    assert.equal(mid.accounts[0].credits, 490);
+    assert.equal(mid.job.creditsUsed, 10);
+    assert.deepEqual([mid.entitlement.adsLeft, mid.entitlement.today.used, mid.entitlement.today.left], [0, 1, 1]);
+    release();
+    await until(me, id, (j) => j.status === "done", "done");
+    assert.equal((await me.call("GET", `/api/jobs/${id}`)).body.accounts[0].credits, 484);
+    t.app.accounts.spend(mid.accounts[0].id, 9999);
+    assert.equal(t.app.accounts.get(mid.accounts[0].id).credits, 0, "never below 0");
+  });
+
+  test("2 ads a day: checked on create and on confirm; yesterday's and unspent ads do not count", async () => {
+    const t = await start({ flow: { failAt: 1 } });
+    const { me, brand, ph } = await ready(t, { adsLeft: 9 });
+    const make = async () => {
+      const id = (await me.call("POST", "/api/jobs", form(brand, ph))).body.job.id;
+      await until(me, id, (j) => j.phase === "confirm", "confirm");
+      return id;
+    };
+    const go = async (id) => {
+      const r = await me.call("POST", `/api/jobs/${id}/confirm`);
+      if (r.status === 200) await until(me, id, (j) => j.status !== "active", "end");
+      return r;
+    };
+    const today = async () => (await me.call("GET", "/api/me")).body.entitlement.today;
+    await go(await make());
+    assert.equal((await today()).used, 0, "failed with nothing spent");
+    const [a, b, c] = [await make(), await make(), await make()];
+    await go(a);
+    await go(b);
+    assert.deepEqual([(await today()).used, (await today()).left], [2, 0]);
+    const third = await go(c);
+    assert.equal(third.status, 429);
+    assert.match(third.body.error, /2 ads for today. You can make more tomorrow/);
+    assert.equal(ads(t, me.id).ads_left, 7, "nothing charged for the refused one");
+    assert.equal((await me.call("POST", "/api/jobs", form(brand, ph))).status, 429);
+    assert.ok((await today()).resetsAt > Date.now());
+    t.app.db.prepare("UPDATE jobs SET confirmed = confirmed - 86400000 WHERE id = ?").run(a);
+    assert.equal((await today()).left, 1);
+    assert.equal((await go(c)).status, 200);
+  });
+
+  test("the user can change the words, or ask for a new script, only before the ad starts", async () => {
+    const t = await start();
+    const { me, brand, ph } = await ready(t);
+    const id = (await me.call("POST", "/api/jobs", form(brand, ph))).body.job.id;
+    await until(me, id, (j) => j.phase === "confirm", "confirm");
+    const edit = (lines) => me.call("POST", `/api/jobs/${id}/script`, { lines });
+    for (const bad of [undefined, ["one"], ["one", " "], ["one", 5], ["one", "word ".repeat(17)], ["x".repeat(401), "two"]]) assert.equal((await edit(bad)).status, 400);
+    assert.match((await edit(["one", "word ".repeat(17)])).body.error, /Part 2 is too long to say in 6 seconds: it has 17 words, and at most 16 fit/);
+    assert.equal((await (await signIn(t, "Other")).call("POST", `/api/jobs/${id}/script`, { lines: ["a", "b"] })).status, 404);
+    const agy = t.app.jobs.d.agy;
+    t.app.jobs.d.agy = async (...a) => (await new Promise((r) => setTimeout(r, 300)), agy(...a));
+    const again = await me.call("POST", `/api/jobs/${id}/rewrite`, {});
+    assert.equal(again.body.job.phase, "writing");
+    assert.equal((await edit(["a", "b"])).status, 409);
+    await until(me, id, (j) => j.phase === "confirm", "rewritten");
+    assert.match(t.agy.calls.at(-1).args[1], /clearly different one: "Line number 1 is short"/);
+    assert.deepEqual((await edit(["  My own\nwords ", "Second part"])).body.job.script.clips, [{ line: "My own words" }, { line: "Second part" }]);
+    await me.call("POST", `/api/jobs/${id}/confirm`);
+    await until(me, id, (j) => j.status === "done", "done");
+    const prompts = t.flow.calls.filter((c) => c[1] === "flow_generate").map((c) => c[2].scenes[0].prompt);
+    assert.ok(prompts[0].includes('"My own words"') && prompts[1].includes('"Second part"'));
+  });
+
+  test("a failed rewrite keeps the script the user had", async () => {
+    const t = await start();
+    const { me, brand, ph } = await ready(t);
+    const id = (await me.call("POST", "/api/jobs", form(brand, ph))).body.job.id;
+    const first = await until(me, id, (j) => j.phase === "confirm", "confirm");
+    t.app.jobs.d.agy = async () => ({ code: 1, stdout: "", stderr: "no" });
+    await me.call("POST", `/api/jobs/${id}/rewrite`, {});
+    const back = await until(me, id, (j) => j.phase !== "writing", "back");
+    assert.equal(back.phase, "confirm", back.error);
+    assert.deepEqual(back.script, first.script);
+    assert.match(back.progress.message, /could not be written/);
+  });
+
+  test("accounts: rename; credits read after a new sign-in, not on every check", async () => {
+    const t = await start({ flow: { credits: { 1: 700 } } });
+    const me = await signIn(t);
+    const id = account(t, brandFor(t, me.id), "My Google 1", { signedIn: false, credits: 3 });
+    assert.equal((await me.call("POST", `/api/accounts/${id}/rename`, { label: "  Shop " })).body.account.label, "Shop");
+    assert.equal((await me.call("POST", `/api/accounts/${id}/rename`, { label: "" })).status, 400);
+    assert.equal((await (await signIn(t, "Other")).call("POST", `/api/accounts/${id}/rename`, { label: "x" })).status, 404);
+    assert.equal((await me.call("POST", `/api/accounts/${id}/check`)).body.account.credits, 700);
+    await me.call("POST", `/api/accounts/${id}/check`);
+    assert.equal(t.flow.calls.filter((c) => c[1] === "flow_new_project").length, 1);
   });
 });
 
