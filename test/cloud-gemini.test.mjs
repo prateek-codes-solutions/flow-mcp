@@ -28,13 +28,11 @@ const script = (line = "Main roz thak jaati thi. Ab nahi.") => ({
   clips: [{ line, camera: "a phone propped on a stand" }, { line: "Ek baar try karke dekho.", camera: "a phone propped on a stand" }],
 });
 const ok = (s) => [200, { status: "completed", steps: [{ type: "thought" }, { type: "model_output", content: [{ type: "text", text: JSON.stringify(s) }] }] }];
-const waits = [];
 const write = (list) => {
   sent = [];
   answers = list;
-  waits.length = 0;
   return writeScript({
-    agy: (a, d) => geminiWrite(a, d, () => {}, async (ms) => void waits.push(ms)),
+    agy: (a, d) => geminiWrite(a, d, () => {}),
     dir: mkdtempSync(join(tmpdir(), "gem-job-")), length: 16, clipCount: 2, log: () => {}, step: () => {}, signInHint: "",
     input: { productPhoto: join(src, "p.png"), modelPhoto: join(src, "m.jpg"), productName: "Ashwa", productDescription: "Helps sleep", speech: "short", language: "Hinglish", length: 16, resolution: "360p" },
   });
@@ -57,12 +55,13 @@ test("a line too long to say is asked for again, shorter", async () => {
   assert.match(sent[1].body.input[0].text, /too long to say/);
 });
 
-test("a short limit or a hiccup is tried once more; the daily limit and a bad key stop at once, in plain words", async () => {
-  await write([[429, { error: { message: "PerMinute limit, retry in 7s" } }], ok(script())]);
-  assert.deepEqual(waits, [8000]);
-  await assert.rejects(write([[503, {}], [503, {}]]), /busy right now/);
-  await assert.rejects(write([[429, { error: { message: "PerDay limit" } }]]), /used up/);
+test("a busy, retired or used-up model hands over to the next one; a bad key stops at once, in plain words", async () => {
+  await write([[503, {}], [404, {}], ok(script())]);
+  assert.deepEqual(sent.map((s) => s.body.model), ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]);
+  await assert.rejects(write([[429, {}], [503, {}], [429, {}]]), /busy right now/);
+  await assert.rejects(write([[429, {}], [429, {}], [429, {}]]), /used up/);
   await assert.rejects(write([[403, { error: { message: "API key AQ.x invalid" } }]]), (e) => /didn't accept/.test(e.message) && !/AQ/.test(e.message));
+  assert.equal(sent.length, 1);
 });
 
 test("nobody needs a sign-in, and Antigravity is never named", async () => {

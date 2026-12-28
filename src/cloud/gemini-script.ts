@@ -5,13 +5,17 @@ import { readdirSync, readFileSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
-import { geminiKey, perMinuteWait, saveGeminiKey } from "../gemini.js";
+import { geminiKey, saveGeminiKey } from "../gemini.js";
 import { Stop, errText, type AgyResult, type Log } from "../ugc-pipeline.js";
 
 const URL_ = "https://generativelanguage.googleapis.com/v1beta/interactions";
 const MIME: Record<string, string> = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp" };
 // Google takes 20 MB a request, and base64 adds a third.
 const MAX_PHOTOS = 14 * 1024 * 1024;
+
+// Best first. A busy model (503, common on the free tier), one that hangs, one whose free limit is used up (limits are
+// per model) and one Google has retired all mean: ask the next.
+const models = () => (process.env.UGC_CLOUD_GEMINI_MODELS ?? "gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite").split(",").map((m) => m.trim());
 
 export const geminiScripts = () => process.env.UGC_CLOUD_SCRIPTS === "gemini";
 
@@ -32,7 +36,7 @@ type Answer = {
   error?: { message?: string; details?: unknown[] };
 };
 
-export async function geminiWrite(args: string[], cwd: string, log: Log, wait = (ms: number) => new Promise((r) => setTimeout(r, ms))): Promise<AgyResult> {
+export async function geminiWrite(args: string[], cwd: string, log: Log): Promise<AgyResult> {
   const key = geminiKey();
   if (!key) throw new Stop("The script writer isn't set up yet. Ask the person who sent you this app to check it. Nothing was spent.");
   const after = (flag: string) => args[args.indexOf(flag) + 1];
@@ -40,14 +44,13 @@ export async function geminiWrite(args: string[], cwd: string, log: Log, wait = 
   const prompt = after("-p").replace(/^Do not run any shell commands[^\n]*\nOpen these two images[^\n]*\n/, "Two images are attached.\n");
   const photos = [photo(cwd, "product"), photo(cwd, "model")];
   if (photos.reduce((n, p) => n + p.data.length, 0) > MAX_PHOTOS) throw new Stop("The two photos are too big together. Use smaller ones (under 7 MB each). Nothing was spent.");
-  const model = process.env.UGC_CLOUD_GEMINI_MODEL ?? "gemini-3.8-flash";
-  const body = JSON.stringify({
-    model,
+  const ask = {
     store: false,
     input: [{ type: "text", text: prompt }, ...photos.map((p) => ({ ...p, data: p.data.toString("base64") }))],
     response_format: { type: "text", mime_type: "application/json", schema: JSON.parse(readFileSync(after("--json-schema"), "utf8")) },
-  });
-  for (let attempt = 1; ; attempt++) {
+  };
+  let limited = 0;
+  for (const model of models()) {
     const t = Date.now();
     let status = 0;
     let a: Answer = {};
@@ -55,8 +58,8 @@ export async function geminiWrite(args: string[], cwd: string, log: Log, wait = 
       const res = await fetch(URL_, {
         method: "POST",
         headers: { "x-goog-api-key": key, "content-type": "application/json", "api-revision": "2026-05-20" },
-        body,
-        signal: AbortSignal.timeout(150_000),
+        body: JSON.stringify({ model, ...ask }),
+        signal: AbortSignal.timeout(60_000),
       });
       status = res.status;
       a = (await res.json()) as Answer;
@@ -66,14 +69,16 @@ export async function geminiWrite(args: string[], cwd: string, log: Log, wait = 
     log(`gemini ${model}: ${status} ${a.status ?? ""} in ${Date.now() - t} ms ${JSON.stringify(a.usage ?? a.error?.message ?? "").slice(0, 400)}`);
     const text = (a.steps ?? []).filter((s) => s.type === "model_output").flatMap((s) => s.content ?? []).map((c) => c.text ?? "").join("");
     if (status === 200 && a.status === "completed" && text) return { code: 0, stdout: JSON.stringify({ status: "SUCCESS", response: text }), stderr: "" };
-    if (status === 400 || status === 401 || status === 403 || status === 404) {
+    if (status === 400 || status === 401 || status === 403) {
       throw new Stop("The script writer didn't accept the request. Ask the person who sent you this app to check it. Nothing was spent.");
     }
-    const minute = status === 429 ? perMinuteWait(a.error) : 3;
-    if (status === 429 && minute === undefined) throw new Stop("Today's free scripts are used up. Try again tomorrow. Nothing was spent.");
-    if (attempt === 2) throw new Stop("The script writer is busy right now. Try again in a few minutes. Nothing was spent.");
-    await wait(minute! * 1000);
+    if (status === 429) limited++;
   }
+  throw new Stop(
+    limited === models().length
+      ? "The free scripts are used up for now. Try again in a minute; if it still says this, try tomorrow. Nothing was spent."
+      : "The script writer is busy right now. Try again in a few minutes. Nothing was spent.",
+  );
 }
 
 // "Save Gemini Key.cmd": asks for the key here, checks it with Google and keeps it in a file only this user can read.
