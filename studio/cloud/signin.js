@@ -1,9 +1,9 @@
-// Sign-in screens for the phone app (used by app.js):
-//   openSignin(container, accountId, {onDone})  - asks for the Google email, then shows Google's real page from the
-//                                                 server's Chrome, with real inputs over its fields; closes by itself.
-//   openAgySignin(container, {onDone})          - signs the person in to Antigravity (writes the scripts): open a
-//                                                 Google link, copy the code, paste it here.
-// Both return {close()}. Plain HTML + fetch, no framework. Class names match studio/ugc.html (btn, primary, big, note, err).
+// Sign-in screens for the phone app (used by app.js), drawn inside its full-screen sheet:
+//   openSignin(container, account, {intro, onBack, onSignedIn, onAccount, onDone})
+//       H1 asks for the Gmail, H2 how to sign in, then Google's real page from the server's Chrome in a card (H3 password,
+//       H4 check your phone), with real inputs over its fields; H5 "You're signed in". Google's page is never copied.
+//   openAgySignin(container, {onDone}) - signs the person in to Antigravity: open a Google link, copy the code, paste it.
+// Both return {close(), back()}; back() goes one screen back and says whether it did.
 
 async function api(path, body) {
   const opts = { credentials: "same-origin", headers: { "x-ugc": "1" } };
@@ -46,8 +46,16 @@ async function readMessages(body, onMessage) {
   }
 }
 
-export function openSignin(container, accountId, { onDone } = {}) {
-  const base = `/api/signin/${encodeURIComponent(accountId)}`;
+const svg = (d, size, w = 2, more = "") => {
+  const t = document.createElement("template");
+  t.innerHTML = `<svg class="ico" width="${size}" height="${size}" viewBox="0 0 24 24" stroke-width="${w}" aria-hidden="true">${more}<path d="${d}"/></svg>`;
+  return t.content.firstChild;
+};
+const PHONE = ["M11 18.5h2", '<rect x="6" y="2.5" width="12" height="19" rx="3"/>'];
+const phoneIcon = (size) => svg(PHONE[0], size, 2, PHONE[1]);
+
+export function openSignin(container, account, { intro, onBack, onSignedIn, onAccount, onDone }) {
+  const base = `/api/signin/${encodeURIComponent(account.id)}`;
   const dialog = container.closest("dialog");
   const vv = window.visualViewport;
   let closed = false, finished = false;
@@ -57,43 +65,96 @@ export function openSignin(container, accountId, { onDone } = {}) {
   let head = {}; // the newest message shown
   let emailSent = false;
 
-  // ---------- step 1: our own screen ----------
+  let chose = false; // the person picked a way to sign in (H2), or is already working on Google's page
+  let viaPhone = false; // and it was "Tap Yes on my phone"
+
+  const heading = (text, note) => [el("h2", { tabindex: "-1" }, text), el("p", { class: "gs-sub" }, note)];
+
+  // ---------- H1: the email ----------
   const email = el("input", { type: "email", id: "gsEmail", name: "email", inputmode: "email", autocomplete: "email", autocapitalize: "none", autocorrect: "off", spellcheck: "false", enterkeyhint: "go", placeholder: "name@gmail.com" });
   const formErr = el("p", { class: "err", role: "alert" });
-  const form = el("form", { class: "gs-form", novalidate: "", onsubmit: sendEmail },
-    el("p", {}, "Which Google account should make your videos? Type its email. Next, you sign in on Google's own page."),
-    el("label", { class: "lbl", for: "gsEmail" }, "Google account email"),
-    email,
-    formErr,
-    el("button", { type: "submit", class: "btn primary big" }, "Continue"),
-    el("p", { class: "note" }, "This signs the account in on the app owner's computer, so that it can make videos there. A separate Google account just for ads is a better choice than your main one."));
+  const form = el("form", { class: "gs-screen", novalidate: "", onsubmit: sendEmail },
+    el("div", { class: "gs-title" }, ...heading("What is your Gmail?", intro)),
+    el("div", { class: "field" }, el("label", { class: "lbl", for: "gsEmail" }, "Gmail address"), email, formErr),
+    el("button", { type: "submit", class: "btn primary" }, "Continue"),
+    el("p", { class: "gs-safe" }, svg("M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z", 24), el("span", {}, "This account stays signed in on the app owner's computer. A separate Gmail just for ads is safest.")));
+
+  // ---------- H2: how to sign in ----------
+  const who = el("p", { class: "gs-sub" });
+  const way = (cls, ic, text, note, go) => el("button", { type: "button", class: `gs-way ${cls}`, onclick: go }, el("span", { class: "gs-wayic" }, ic), el("span", { class: "t" }, el("b", {}, text), el("small", {}, note)), svg("M9 5l7 7-7 7", 20));
+  const ways = el("div", { class: "gs-screen" },
+    el("div", { class: "gs-title" }, el("h2", { tabindex: "-1" }, "How do you want to sign in?"), who),
+    el("div", { class: "gs-ways" },
+      way("primary", phoneIcon(28), "Tap Yes on my phone", "No password needed", usePhone),
+      way("", svg("M11.5 11.5L20 3M16 7l3 3", 28, 2, '<circle cx="8" cy="15" r="4.5"/>'), "Type my password", "On Google's own page", () => { chose = true; show(live); })),
+    el("p", { class: "small" }, "Google may sometimes ask for a different check. We will show you what to do."));
+  function usePhone() {
+    chose = viaPhone = true;
+    send({ type: "help" });
+    words();
+    show(live);
+  }
 
   // ---------- in between: a spinner, a success or an error ----------
   const waitIcon = el("span", { class: "spin lg", "aria-hidden": "true" });
   const waitText = el("p", { role: "status" });
   const waitBtn = el("button", { type: "button", class: "btn primary", onclick: () => waitAct() }, "Try again");
-  const wait = el("div", { class: "gs-wait" }, waitIcon, waitText, waitBtn);
+  const wait = el("div", { class: "gs-screen gs-wait" }, waitIcon, waitText, waitBtn);
   let waitAct = restart;
 
   // ---------- step 2: Google's real page ----------
   const img = el("img", { alt: "Google's sign-in page. Tap it as usual.", draggable: "false" });
   const page = el("div", { class: "gs-page" }, img);
-  const stage = el("div", { class: "gs-stage" }, page);
   const bar = el("div", { class: "gs-bar", "aria-hidden": "true" });
+  const card = el("div", { class: "gs-card" }, el("div", { class: "gs-label" }, svg("M8 10V7a4 4 0 0 1 8 0v3", 16, 2.2, '<rect x="5" y="10" width="14" height="10" rx="2"/>'), "Google's own page", bar), page);
+  const tipHead = el("h2", { tabindex: "-1" });
+  const tipText = el("p", { class: "gs-sub" });
+  const tip = el("div", { class: "gs-title", role: "status" }, tipHead, tipText);
+  const list = el("ol", { class: "gs-list" }, ...["Swipe down from the top of your phone", "Tap the message from Google", "Tap Yes, then the number if you see one", "Come back here"].map((t) => el("li", {}, t)));
+  const stage = el("div", { class: "gs-stage" }, tip, card, list);
   const toast = el("p", { class: "gs-toast", role: "status" });
   const hint = el("p", { class: "gs-hint", role: "status" });
   const welcomeBtn = el("button", { type: "button", class: "btn primary", onclick: () => finish(true) }, "Finish");
-  const helpBtn = el("button", { type: "button", class: "btn", onclick: () => send({ type: "help" }) }, "No password? Use your phone");
+  const helpBtn = el("button", { type: "button", class: "btn line", onclick: usePhone }, phoneIcon(22), "Forgot it? Use my phone");
+  const noMsgBtn = el("button", { type: "button", class: "btn line", onclick: () => { hint.textContent = "On Google's page above, tap Resend it, or tap Try another way."; stage.scrollTop = 0; } }, "I didn't get a message");
   const keepFocus = (e) => e.preventDefault(); // or the keyboard closes and the screen moves under the finger
   const next = el("button", { type: "button", class: "btn primary gs-next", onmousedown: keepFocus, onclick: () => current && submit(current) }, "Next");
   const doneBtn = el("button", { type: "button", class: "btn small", onclick: () => finish(true) }, "I've signed in");
   const stuck = el("details", { class: "gs-stuck" }, el("summary", {}, "Need help?"),
-    el("div", { class: "btns" }, doneBtn, el("button", { type: "button", class: "btn small", onclick: restart }, "Start again")));
-  const live = el("div", { class: "gs-live" }, bar, stage, toast, el("div", { class: "gs-foot" }, hint, welcomeBtn, helpBtn, next, stuck));
+    el("div", { class: "btns" }, el("button", { type: "button", class: "btn small", onclick: restart }, "Start again"), doneBtn));
+  const live = el("div", { class: "gs-live" }, stage, toast, el("div", { class: "gs-foot" }, hint, welcomeBtn, helpBtn, noMsgBtn, next, stuck));
 
+  // ---------- H5: signed in ----------
+  const doneText = el("p", { role: "status" });
+  const goBtn = el("button", { type: "button", class: "btn white", onclick: () => onDone(false) });
+  const otherBtn = el("button", { type: "button", class: "btn bare", onclick: () => onDone(true) });
+  const ready = el("div", { class: "gs-done" }, el("div", { class: "gs-ok" }, el("span", {}, svg("M5 12.5l4.5 4.5L19 7.5", 66, 2.6)), el("h2", { tabindex: "-1" }, "You're signed in"), doneText), el("div", { class: "gs-doneBtns" }, goBtn, otherBtn));
+
+  const steps = el("div", { class: "prog", role: "img" }, el("i"), el("i"), el("i"));
+  const screens = [form, ways, wait, live, ready];
   function show(which) {
-    for (const s of [form, wait, live]) s.hidden = s !== which;
+    const n = which === form ? 1 : which === ready ? 3 : 2, changed = which.hidden || !which.isConnected;
+    for (const s of screens) s.hidden = s !== which;
+    [...steps.children].forEach((i, k) => i.classList.toggle("on", k < n));
+    steps.setAttribute("aria-label", `Step ${n} of 3`);
     dialog?.classList.toggle("gs-on", which === live);
+    dialog?.classList.toggle("gs-end", which === ready);
+    onBack(which !== form);
+    if (changed) which.querySelector("h2")?.focus({ preventScroll: true });
+  }
+  // What we say around Google's page. Google decides what comes next, so the words follow the page, never the plan.
+  function words() {
+    const phoneList = viaPhone && !head.approve && !head.help && !head.welcome;
+    const [h, p] = head.approve ? ["Check your phone", "Open the message from Google. Tap Yes, then the number here if you see one."]
+      : head.welcome ? ["Almost done", "If you see a message here, accept it. Then tap Finish."]
+      : phoneList ? ["Choose your phone", "Tap the line about tapping Yes on your phone or tablet."] : ["", ""];
+    tip.hidden = !h;
+    if (tipHead.textContent !== h) { tipHead.textContent = h; tipText.textContent = p; stage.scrollTop = 0; hint.textContent = ""; }
+    list.hidden = noMsgBtn.hidden = !head.approve;
+    helpBtn.hidden = !head.help;
+    welcomeBtn.hidden = !head.welcome;
+    const say = head.approve ? hint.textContent || "Waiting for you to tap Yes…" : head.help ? "We never save your password." : "";
+    if (hint.textContent !== say) hint.textContent = say; // writing the same words again would read them out again
   }
   function waiting(text, act, label = "Try again") {
     waitText.textContent = text;
@@ -116,6 +177,7 @@ export function openSignin(container, accountId, { onDone } = {}) {
     emailSent = true;
     email.blur();
     waiting("Opening Google…");
+    who.textContent = text;
     started.then(() => api(`${base}/input`, { inputs: [{ type: "email", text }] })).catch((err) => {
       if (closed || !emailSent || wait.hidden) return;
       emailSent = false;
@@ -185,7 +247,7 @@ export function openSignin(container, accountId, { onDone } = {}) {
           class: "gs-field", autocomplete: "off", autocapitalize: "none", autocorrect: "off", spellcheck: "false", enterkeyhint: "go",
           oninput: () => { own.dirty = true; own.input.classList.add("has"); },
           onkeydown: (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); submit(own); } },
-          onfocus: () => setCurrent(own),
+          onfocus: () => { chose = true; setCurrent(own); },
           onblur: () => { commit(own); if (current === own) setCurrent(null); },
         });
         page.append(f.input);
@@ -216,6 +278,7 @@ export function openSignin(container, accountId, { onDone } = {}) {
   // ---------- touch: a tap taps, a drag scrolls ----------
   img.addEventListener("click", (e) => {
     if (dragged || !head.w) return;
+    chose = true;
     const box = img.getBoundingClientRect();
     const x = e.clientX - box.left, y = e.clientY - box.top;
     const dot = el("span", { class: "gs-ripple", style: `left:${x}px;top:${y}px`, onanimationend: () => dot.remove() });
@@ -277,17 +340,13 @@ export function openSignin(container, accountId, { onDone } = {}) {
     if (h.phase === "checking") return waiting("Asking Google…");
     if (h.phase !== "live" || !h.w) return void (h.phase === "live" && waiting("Opening Google…"));
     head = h;
-    if (live.hidden) { stage.scrollTop = 0; show(live); }
     page.style.aspectRatio = `${h.w} / ${h.h}`;
     img.style.touchAction = h.inner ? "none" : "";
     layFields(h.fields);
     if (workFrom >= 0 && h.n > workFrom) rest();
-    helpBtn.hidden = !h.help;
-    hint.hidden = !(h.approve || h.welcome);
-    hint.textContent = h.welcome
-      ? "You're signed in. If Flow asks you to accept something, do it above, then tap Finish."
-      : "Check your phone. Open the message from Google and tap Yes, or choose the number shown above. Then come back here.";
-    welcomeBtn.hidden = !h.welcome;
+    words();
+    const which = h.help && !chose ? ways : live; // H2 is asked once, and never when Google wants something else
+    if (which.hidden) show(which);
   }
 
   async function connect() {
@@ -326,17 +385,18 @@ export function openSignin(container, accountId, { onDone } = {}) {
   vv?.addEventListener("scroll", fit);
 
   // ---------- start, finish, close ----------
+  // Google lays its page out for the card: the screen minus 16 px and a border on each side, and minus our header, the
+  // card's label and the buttons. Measured once, before any keyboard is open.
+  const size = { w: Math.min(innerWidth, 480) - 36, h: innerHeight - 316 };
   function start(after = Promise.resolve()) {
-    const w = Math.min(dialog?.clientWidth || innerWidth, 560);
-    const h = (dialog?.clientHeight || innerHeight) - 164; // minus our header, one button and "Need help?"
-    const mine = (started = after.then(() => api(`${base}/start`, { w, h })));
+    const mine = (started = after.then(() => api(`${base}/start`, size)));
     mine.then(() => started === mine && connect(), (e) => { if (!closed && started === mine) waiting(e.message, restart); });
   }
   const closeRemote = () => started.catch(() => {}).then(() => api(`${base}/input`, { inputs: [{ type: "close" }] })).catch(() => {});
   function restart() {
     stream?.abort();
     stream = null;
-    finished = emailSent = false;
+    finished = emailSent = chose = viaPhone = false;
     head = {};
     queue.length = 0;
     layFields([]);
@@ -350,19 +410,40 @@ export function openSignin(container, accountId, { onDone } = {}) {
     if (finished) return;
     finished = true;
     stream?.abort();
-    waiting(byHand ? "Checking your account…" : "Signed in. Checking your account…");
+    waiting("Checking your account…");
     try {
-      const { account } = await api(`${base}/done`, {});
+      const { account: a } = await api(`${base}/done`, {});
       if (closed) return;
-      if (!account?.signedIn) return waiting("We could not see a sign-in yet. Please start again.", restart, "Start again");
-      waiting("You're signed in.");
-      waitIcon.hidden = true;
-      wait.classList.add("ok");
-      setTimeout(() => !closed && onDone && onDone(account), 1200);
+      if (!a?.signedIn) return waiting("We could not see a sign-in yet. Please start again.", restart, "Start again");
+      const [go, other] = onSignedIn(a);
+      goBtn.textContent = go;
+      otherBtn.textContent = other || "";
+      otherBtn.hidden = !other;
+      credits(a);
+      show(ready);
     } catch (e) {
       finished = false;
       if (!closed) waiting(e instanceof TypeError ? "No connection. Check your internet, then try again." : e.message, () => finish(true));
     }
+  }
+  // The server reads the credits after the sign-in (5 to 10 s). They are filled in when they come; nobody waits for them.
+  async function credits(a) {
+    for (const end = Date.now() + 20_000; ; ) {
+      doneText.textContent = `${a.label} ${a.credits != null ? `has ${a.credits.toLocaleString("en-US")} credits` : "is ready"}. You won't need to do this every time.`;
+      if (a.credits != null || Date.now() > end) return;
+      await new Promise((ok) => setTimeout(ok, 2000));
+      if (closed) return;
+      const list = await api(`/api/brands/${a.brandId}/accounts`).then((r) => r.accounts, () => []);
+      if (closed) return;
+      a = list.find((x) => x.id === a.id) || a;
+      onAccount(a);
+    }
+  }
+  function goBack() {
+    if (finished || form.hidden === false) return false;
+    if (!live.hidden && head.help) { chose = viaPhone = false; current?.input.blur(); show(ways); }
+    else restart();
+    return true;
   }
   function close() {
     if (closed) return;
@@ -377,20 +458,20 @@ export function openSignin(container, accountId, { onDone } = {}) {
     vv?.removeEventListener("resize", fit);
     vv?.removeEventListener("scroll", fit);
     if (img.src) URL.revokeObjectURL(img.src);
-    if (dialog) { dialog.style.top = dialog.style.height = ""; dialog.classList.remove("gs-on", "gs-kb"); }
+    if (dialog) { dialog.style.top = dialog.style.height = ""; dialog.classList.remove("gs-on", "gs-kb", "gs-end"); }
   }
 
-  container.replaceChildren(form, wait, live);
+  container.replaceChildren(steps, ...screens);
   show(form);
   start();
-  return { close };
+  return { close, back: goBack };
 }
 
 export function openAgySignin(container, { onDone } = {}) {
-  const status = el("p", { class: "note", "aria-live": "polite" }, "Checking…");
+  const status = el("p", { class: "lead", "aria-live": "polite" }, "Checking…");
   const err = el("p", { class: "err", role: "alert" });
-  const link = el("a", { target: "_blank", rel: "noopener", style: "display:none;word-break:break-all" }, "Open the Google sign-in page");
-  const code = el("input", { type: "text", autocomplete: "off", autocapitalize: "none", autocorrect: "off", spellcheck: "false", placeholder: "Paste the code here", "aria-label": "Code from Google", style: "flex:1;min-width:0;font-size:16px;padding:10px;border-radius:10px;border:1px solid var(--line,#ccc)" });
+  const link = el("a", { target: "_blank", rel: "noopener", hidden: "", class: "agy-link" }, "Open the Google sign-in page");
+  const code = el("input", { type: "text", autocomplete: "off", autocapitalize: "none", autocorrect: "off", spellcheck: "false", placeholder: "Paste the code here", "aria-label": "Code from Google" });
 
   const getLink = el(
     "button",
@@ -405,7 +486,7 @@ export function openAgySignin(container, { onDone } = {}) {
         try {
           const { url } = await api("/api/agy/start", {});
           link.href = url;
-          link.style.display = "";
+          link.hidden = false;
           if (tab) tab.location = url;
           status.textContent = "A Google page opened. Choose your Google account and allow access. Then copy the code it shows, come back here and paste it below.";
         } catch (e) {
@@ -419,11 +500,11 @@ export function openAgySignin(container, { onDone } = {}) {
     "Get sign-in link",
   );
 
-  const submit = el("button", { type: "submit", class: "btn" }, "Submit");
+  const submit = el("button", { type: "submit", class: "btn line" }, "Send the code");
   const form = el(
     "form",
     {
-      style: "display:flex;gap:8px;margin-top:12px",
+      class: "stack",
       onsubmit: async (e) => {
         e.preventDefault();
         if (submit.disabled) return;
@@ -457,10 +538,10 @@ export function openAgySignin(container, { onDone } = {}) {
 
   const show = (s) =>
     (status.textContent = s.signedIn
-      ? `Antigravity is signed in${s.email ? ` as ${s.email}` : ""} ✓`
-      : "Antigravity writes the words for your ads. Sign in once with your own Google account.");
+      ? `Signed in${s.email ? ` as ${s.email}` : ""} ✓`
+      : "Google's Antigravity writes the words for your ads. Sign in once with your own Google account.");
 
-  container.replaceChildren(status, el("div", { class: "btns" }, getLink), link, form, err);
+  container.replaceChildren(el("div", { class: "stack agy" }, status, getLink, link, form, err));
   api("/api/agy/status").then(show, (e) => {
     status.textContent = "";
     err.textContent = e.message;
