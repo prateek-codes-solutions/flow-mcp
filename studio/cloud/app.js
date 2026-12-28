@@ -595,8 +595,11 @@ function accountsView() {
 function paintAccounts() {
   if (!$("#ads")) return;
   const e = me.entitlement, t = e.today;
-  const today = !t || t.limit == null ? "" : t.left ? `${t.left} of ${t.limit} left today` : `${t.used} of ${t.limit} ads made today. You can make more tomorrow.`;
-  put($("#ads"), `<div class="blue"><span><b class="${unlimited() ? "word" : ""}">${unlimited() ? "Unlimited" : e.adsLeft}</b><span>${unlimited() ? "ads until " + day(e.until) : e.adsLeft === 1 ? "ad left" : "ads left"}</span>${today ? `<small>${today}</small>` : ""}</span>${act("redeem", "Add a code")}</div>`);
+  // One big number: what can be made today. The total left comes under it, in words, so the two never look like a conflict.
+  const total = unlimited() ? null : e.adsLeft, daily = t && t.limit != null && total !== 0;
+  const big = daily ? Math.min(t.left, total ?? t.left) : total, ads = big === 1 ? "ad" : "ads";
+  const under = !daily ? "" : (t.left ? "" : "You can make more tomorrow.<br>") + (total == null ? "Your plan ends " + day(e.until) : plural(total, "ad") + " left in total");
+  put($("#ads"), `<div class="blue"><span><b class="${big == null ? "word" : ""}">${big ?? "Unlimited"}</b><span>${big == null ? "ads until " + day(e.until) : ads + (daily ? " left today" : " left")}</span>${under ? `<small>${under}</small>` : ""}</span>${act("redeem", "Add a code")}</div>`);
   put($("#accts"), !accounts ? `<p class="small pad">Loading…</p>` : accounts.map((a) => `<div class="line acct"><a class="who" href="#account=${a.id}"><span class="face">${icon("user")}</span><span class="t"><b>${esc(a.label)}</b><small>${a.busy ? "Making an ad now" : a.signedIn ? SIGNED : '<span class="warn">Needs sign-in</span>'}${a.signedIn && creditText(a) ? `<span>${creditText(a)}</span>` : ""}</small></span>${a.signedIn ? icon("next", 20) : ""}</a>${a.signedIn ? "" : `<button type="button" class="btn small primary" data-signin="${a.id}" id="si${a.id}">Sign in</button>`}</div>`).join("") +
     `<button type="button" class="line add" data-act="addAcct"><span class="face none">${icon("plus", 24, 2.6)}</span>Add another account</button>`);
   put($("#writer"), me.agy.shared ? "" : `<section><h2>Script writer</h2><div class="box"><div class="line acct"><span class="who"><span class="t"><b>Writes your scripts</b><small>${me.agy.signedIn ? SIGNED : '<span class="warn">Needs sign-in</span>'}</small></span></span>${act("agy", me.agy.signedIn ? "Sign in again" : "Sign in", me.agy.signedIn ? "small" : "small primary")}</div></div></section>`);

@@ -223,7 +223,7 @@ const T = {
     await tap("Play your ad"); assert.equal(await page.locator("video").evaluate((v) => v.controls && !v.paused), true);
     const [d] = await Promise.all([page.waitForEvent("download"), tap("Save to phone")]); assert.equal(d.suggestedFilename(), "ashwagandha-powder-ad.mp4");
     await tap("Make another ad"); await see("Length and quality");
-    await tap("Account"); await see("1 of 2 left today"); assert.equal(await page.locator(".blue b").innerText(), "4"); await see("992 credits");
+    await tap("Account"); await see("ad left today"); await see("4 ads left in total"); assert.equal(await page.locator(".blue b").innerText(), "1"); await see("992 credits");
   },
 
   // An ad finished with fewer clips, one that failed and was given back, and stopping one.
