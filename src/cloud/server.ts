@@ -13,6 +13,7 @@ import { Accounts, type MakeWorker } from "./accounts.js";
 import { addPerson, disableUser, newPassword, signInWith, RateLimit, SESSION_MS, acceptInvite, clientIp, cookieHeader, endSession, mediaKey, ownsBrand, sessionToken, sessionUser, userBrands } from "./auth.js";
 import { entitlement, redeem, today } from "./codes.js";
 import { config as defaultConfig, type Config } from "./config.js";
+import { withClaudeBackup } from "./claude-script.js";
 import { geminiScripts, geminiWrite } from "./gemini-script.js";
 import { Friends } from "./friends.js";
 import { all, one, openDb, run, type Db } from "./db.js";
@@ -87,7 +88,7 @@ export async function createApp(o: AppOptions = {}): Promise<App> {
   const ext = o.ext ?? (await import("./routes-ext.js")).ext;
   const db = openDb(join(config.home, "db.sqlite"));
   const accounts = new Accounts(db, config, ext, log, o.makeWorker);
-  const jobs = new Jobs({ db, config, accounts, ext, log, agy: o.agy ?? ((args, cwd, env) => (geminiScripts() ? geminiWrite(args, cwd, log) : runAgy(args, cwd, log, env))), media: o.media ?? { probe, levels } });
+  const jobs = new Jobs({ db, config, accounts, ext, log, agy: o.agy ?? ((args, cwd, env) => (geminiScripts() ? withClaudeBackup((a, d) => geminiWrite(a, d, log), log)(args, cwd) : runAgy(args, cwd, log, env))), media: o.media ?? { probe, levels } });
   const limits = new RateLimit();
   const STATIC = o.staticDir ?? STATIC_DIR;
   // sw.js is served with VERSION set to a hash of the whole app folder, taken at start-up: every release that changes a
