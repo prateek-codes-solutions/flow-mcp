@@ -1,0 +1,26 @@
+// A small Android app that opens the shared app page full screen in Chrome (a Trusted Web Activity). The page itself is not
+// inside, so new versions of the page need no new file. Signed with a key kept outside the repo; every update needs the same key.
+plugins { id "com.android.application" }
+android {
+    namespace "app.ugcadmaker"
+    compileSdk 35
+    defaultConfig {
+        applicationId "app.ugcadmaker"
+        minSdk 23
+        targetSdk 35
+        versionCode 1
+        versionName "1.0"
+        resValue "string", "host", "green-glacier-057260b00.4.azurestaticapps.net"
+        resValue "string", "url", "https://green-glacier-057260b00.4.azurestaticapps.net/#home"
+        resValue "string", "asset_statements", '[{\\"relation\\": [\\"delegate_permission/common.handle_all_urls\\"], \\"target\\": {\\"namespace\\": \\"web\\", \\"site\\": \\"https://green-glacier-057260b00.4.azurestaticapps.net\\"}}]'
+    }
+    signingConfigs { release {
+        storeFile file(System.getenv("UGC_KEYSTORE") ?: "missing.jks")
+        storePassword System.getenv("UGC_KEYSTORE_PASS")
+        keyAlias "ugc"
+        keyPassword System.getenv("UGC_KEYSTORE_PASS")
+    } }
+    buildTypes { release { signingConfig signingConfigs.release; minifyEnabled true; shrinkResources true; proguardFiles getDefaultProguardFile("proguard-android-optimize.txt") } }
+    lint { checkReleaseBuilds false }
+}
+dependencies { implementation "com.google.androidbrowserhelper:androidbrowserhelper:2.5.0" }

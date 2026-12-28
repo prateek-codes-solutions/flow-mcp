@@ -121,3 +121,9 @@ After changing `studio/cloud`, publish again:
 
     node deploy/cloud/app-page.mjs <new folder> <the owner's server, https://...>
     SWA_CLI_DEPLOYMENT_TOKEN=... npx @azure/static-web-apps-cli deploy <that folder> --env production
+
+### The Android app
+
+`deploy/android` is a small app file (APK) that opens the shared page full screen in Chrome. `assetlinks.json` there is published
+with the page and names the app's signing key. The key is outside the repo (`~/.flow-mcp/ugc-android`): without it no update can be
+installed over the old app. Build: `UGC_KEYSTORE=... UGC_KEYSTORE_PASS=... gradle assembleRelease` (Gradle 8.11).

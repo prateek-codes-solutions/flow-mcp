@@ -2,7 +2,7 @@
 //   node deploy/cloud/app-page.mjs <new folder> <the owner's server, https://...>
 // Then publish that folder (README, "The shared app page").
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -14,6 +14,9 @@ const change = (f, from, to) => {
   if (!from.test(s)) throw new Error(`${f}: nothing to change`);
   writeFileSync(join(out, f), s.replace(from, to));
 };
+// Lets the Android app (deploy/android) open the page without a browser bar.
+mkdirSync(join(out, ".well-known"));
+cpSync(fileURLToPath(new URL("../android/assetlinks.json", import.meta.url)), join(out, ".well-known/assetlinks.json"));
 change("index.html", /<meta charset="utf-8">/, `<meta charset="utf-8">\n<meta name="home" content="${home}">`);
 const h = createHash("sha256");
 for (const f of readdirSync(out, { recursive: true }).map(String).sort()) if (statSync(join(out, f)).isFile()) h.update(f).update(readFileSync(join(out, f)));
