@@ -47,6 +47,11 @@ chown -R root:root "$APP"
 chmod -R go-w "$APP"
 
 refresh_agy | sed 's/^/      /' || echo "      (keeping the Antigravity CLI that is installed)"
+if ! command -v claude >/dev/null 2>&1; then
+  npm install -g @anthropic-ai/claude-code --no-audit --no-fund --loglevel=error >/dev/null 2>&1 \
+    && echo "      Claude CLI installed: $(command -v claude || echo /usr/bin/claude)" \
+    || echo "      (could not install the Claude CLI; continuing)"
+fi
 
 echo "[4/4] Restarting the app"
 if [ -d /run/systemd/system ]; then

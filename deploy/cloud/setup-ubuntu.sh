@@ -248,6 +248,11 @@ elif out=$("$APP/deploy/cloud/update.sh" agy 2>&1); then ok "$out"; else
   else warn "The Antigravity CLI did not install (see the log). Script writing will not work until it does: run this setup again later."; fi
 fi
 
+step "Installing the Claude CLI (optional backup script writer)"
+if command -v claude >/dev/null 2>&1; then ok "Claude CLI already installed: $(command -v claude)"
+elif quiet npm install -g @anthropic-ai/claude-code; then ok "Claude CLI installed: $(command -v claude || echo /usr/bin/claude)"
+else warn "Could not install @anthropic-ai/claude-code (see the log). Backup script writing will stay unavailable until it is installed."; fi
+
 step "Writing the settings file $ENVF"
 [ -f "$ENVF" ] || : >"$ENVF"
 chown root:root "$ENVF"
