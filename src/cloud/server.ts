@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { inside, readBody, sendFile } from "../server.js";
 import { errText, levels, probe, runAgy, type Log, type Media } from "../ugc-pipeline.js";
 import { Accounts, type MakeWorker } from "./accounts.js";
-import { addPerson, disableUser, newPassword, signInWith, RateLimit, SESSION_MS, acceptInvite, clientIp, cookieHeader, endSession, ownsBrand, readCookie, sessionUser, userBrands } from "./auth.js";
+import { addPerson, disableUser, newPassword, signInWith, RateLimit, SESSION_MS, acceptInvite, clientIp, cookieHeader, endSession, mediaKey, ownsBrand, sessionToken, sessionUser, userBrands } from "./auth.js";
 import { entitlement, redeem, today } from "./codes.js";
 import { config as defaultConfig, type Config } from "./config.js";
 import { geminiScripts, geminiWrite } from "./gemini-script.js";
@@ -133,7 +133,7 @@ export async function createApp(o: AppOptions = {}): Promise<App> {
   };
 
   add("POST", /^\/api\/logout$/, ({ req, res }) => {
-    endSession(db, readCookie(req));
+    endSession(db, sessionToken(req));
     res.setHeader("set-cookie", cookieHeader(req, "", 0));
     json(res, 200, {});
   });
@@ -168,7 +168,7 @@ export async function createApp(o: AppOptions = {}): Promise<App> {
       today: today(db, Number(u.id), config.adsPerDay),
     }));
   // With friends set, everyone the owner adds gets a container of their own; their ids here start with "f".
-  const friends = config.friends ? new Friends(db, config.friends, log, o.azure) : null;
+  const friends = config.friends ? new Friends(db, config.friends, log, o.azure, undefined, undefined, config.appUrl) : null;
   const everyone = async () => [
     ...people().filter((p) => p.login || !friends),
     ...((await friends?.list()) ?? []).map((f) => ({ id: `f${f.id}`, name: f.name, login: f.login, admin: false, off: f.off, own: true, awake: f.awake, url: f.url })),
@@ -195,7 +195,7 @@ export async function createApp(o: AppOptions = {}): Promise<App> {
   });
   admin("POST", /^\/api\/people\/(\d+)\/password$/, async ({ req, user, params, json }) => {
     const id = Number(personOf(params[0]).id);
-    json(200, { ...newPassword(db, id, id === user.id ? readCookie(req) : null), people: await everyone() });
+    json(200, { ...newPassword(db, id, id === user.id ? sessionToken(req) : null), people: await everyone() });
   });
   admin("POST", /^\/api\/people\/(\d+)\/(on|off)$/, async ({ user, params, json }) => {
     const id = Number(personOf(params[0]).id);
@@ -279,6 +279,8 @@ export async function createApp(o: AppOptions = {}): Promise<App> {
     const job = JOB_ID.test(id) ? jobs.get(user, id) : null; // 404 for anyone else's job
     const file = join(jobs.dir(id), "final.mp4");
     if (!job || job.status !== "done" || !existsSync(file)) throw new HttpError(404, "That video was not found.");
+    // The download attribute of a link is ignored across sites; this header does the same.
+    if (/[?&]save=1/.test(req.url ?? "")) res.setHeader("content-disposition", `attachment; filename="ugc-ad-${id.slice(0, 6)}.mp4"`);
     res.setHeader("cache-control", "private, no-store");
     sendFile(req, res, file);
   });
@@ -335,19 +337,33 @@ export async function createApp(o: AppOptions = {}): Promise<App> {
       return json(res, 200, { user: ok.user });
     }
 
+    // The shared app page asks the owner's server which container an ID lives in. It wakes nobody.
+    if (method === "POST" && path === "/api/where" && config.appUrl) {
+      const { login } = await readJson(req);
+      if (typeof login !== "string" || !login.trim() || login.length > 60) throw new HttpError(400, "Please type your ID and password.");
+      if (!limits.hit(`where:${clientIp(req)}`, 30, 15 * 60_000)) throw new HttpError(429, "Too many tries. Wait 15 minutes and try again.");
+      const id = login.trim().toLowerCase();
+      const at = one(db, "SELECT disabled AS off, ? AS url FROM users WHERE login = ? UNION ALL SELECT off, url FROM friends WHERE login = ?", config.publicUrl, id, id);
+      if (!at) throw new HttpError(400, "That ID or password is not right. Please check both.");
+      if (at.off) throw new HttpError(403, "This ID is turned off. Ask the person who gave it to you.");
+      return json(res, 200, { url: at.url });
+    }
+
     if (method === "POST" && path === "/api/login") {
-      const { login, password } = await readJson(req);
+      const { login, password, token } = await readJson(req);
       if (typeof login !== "string" || typeof password !== "string" || !login.trim() || !password || login.length > 60 || password.length > 100) throw new HttpError(400, "Please type your ID and password.");
       if (!limits.hit(`login-ip:${clientIp(req)}`, 30, 15 * 60_000) || !limits.hit(`login-id:${login.trim().toLowerCase()}`, 10, 15 * 60_000)) throw new HttpError(429, "Too many tries. Wait 15 minutes and try again.");
       const ok = signInWith(db, login, password);
       if (ok === "wrong") throw new HttpError(400, "That ID or password is not right. Please check both.");
       if (ok === "off") throw new HttpError(403, "This ID is turned off. Ask the person who gave it to you.");
       log(`user ${ok.userId} signed in`);
+      if (token === true) return json(res, 200, { token: ok.session, media: mediaKey(ok.session) });
       res.setHeader("set-cookie", cookieHeader(req, ok.session, SESSION_MS));
       return json(res, 200, {});
     }
 
-    const user = sessionUser(db, readCookie(req));
+    const media = method === "GET" && path.startsWith("/media/") ? url.searchParams.get("k") : null;
+    const user = media ? sessionUser(db, media, "media_hash") : sessionUser(db, sessionToken(req));
     if (!user) return json(res, 401, { error: "You are signed out. Please sign in again." });
     for (const r of routes) {
       if (r.method !== method) continue;
@@ -373,9 +389,17 @@ export async function createApp(o: AppOptions = {}): Promise<App> {
   };
 
   const server = createServer((req, res) => {
+    if (config.appUrl && req.headers.origin === config.appUrl) {
+      res.setHeader("access-control-allow-origin", config.appUrl);
+      res.setHeader("vary", "origin");
+      if (req.method === "OPTIONS") {
+        res.writeHead(204, { "access-control-allow-methods": "GET, POST, DELETE", "access-control-allow-headers": "authorization, content-type, x-ugc", "access-control-max-age": "7200" });
+        return res.end();
+      }
+    }
     handle(req, res).catch((e) => {
       const status = e instanceof HttpError ? e.status : 500;
-      if (!(e instanceof HttpError)) log(`http error ${req.method} ${req.url}: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+      if (!(e instanceof HttpError)) log(`http error ${req.method} ${req.url?.replace(/([?&]k=)[^&]+/, "$1...")}: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
       if (!res.headersSent) json(res, status, { error: e instanceof HttpError ? e.message : "Something went wrong on the server. Try again in a minute." });
       else res.end();
     });

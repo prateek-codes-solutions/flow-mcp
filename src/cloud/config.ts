@@ -8,6 +8,8 @@ export interface Config {
   // UGC_CLOUD_HOST: 127.0.0.1 behind Caddy or ngrok on the same machine; 0.0.0.0 where the proxy is outside the machine.
   host: string;
   publicUrl: string;
+  // UGC_CLOUD_APP_URL: the one shared app page (deploy/cloud/app-page.mjs). Only that site may call this server from a browser.
+  appUrl: string | null;
   maxJobs: number;
   // UGC_CLOUD_ADS_PER_DAY: ads one person can make in a calendar day (the server's clock). 0 = no limit.
   adsPerDay: number;
@@ -32,6 +34,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     port,
     host: env.UGC_CLOUD_HOST?.trim() || "127.0.0.1",
     publicUrl: (env.UGC_CLOUD_PUBLIC_URL ?? `http://127.0.0.1:${port}`).replace(/\/+$/, ""),
+    appUrl: env.UGC_CLOUD_APP_URL?.trim().replace(/\/+$/, "") || null,
     maxJobs: Math.max(1, num(env.UGC_CLOUD_MAX_JOBS, 2)),
     adsPerDay: Math.max(0, Math.floor(num(env.UGC_CLOUD_ADS_PER_DAY, 2))),
     cdpBase: num(env.UGC_CLOUD_CDP_BASE, 9400),

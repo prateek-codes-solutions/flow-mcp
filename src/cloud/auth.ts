@@ -24,7 +24,7 @@ export function createInvite(db: Db, userId: number): string {
 
 function openSession(db: Db, userId: number): string {
   const session = newToken(), now = Date.now();
-  run(db, "INSERT INTO sessions(token_hash, user_id, created, expires) VALUES (?, ?, ?, ?)", sha256(session), userId, now, now + SESSION_MS);
+  run(db, "INSERT INTO sessions(token_hash, media_hash, user_id, created, expires) VALUES (?, ?, ?, ?, ?)", sha256(session), sha256(mediaKey(session)), userId, now, now + SESSION_MS);
   return session;
 }
 
@@ -92,9 +92,9 @@ export function acceptInvite(db: Db, token: string): { session: string; user: Us
   });
 }
 
-export function sessionUser(db: Db, token: string | null): User | null {
+export function sessionUser(db: Db, token: string | null, by: "token_hash" | "media_hash" = "token_hash"): User | null {
   if (!token) return null;
-  const r = one(db, "SELECT u.id, u.name, u.login, u.admin FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires > ? AND u.disabled = 0", sha256(token), Date.now());
+  const r = one(db, "SELECT u.id, u.name, u.login, u.admin FROM sessions s JOIN users u ON u.id = s.user_id WHERE s." + by + " = ? AND s.expires > ? AND u.disabled = 0", sha256(token), Date.now());
   return r ? { id: Number(r.id), name: String(r.name), ...(r.login ? { login: String(r.login) } : {}), ...(r.admin ? { admin: true as const } : {}) } : null;
 }
 
@@ -115,6 +115,15 @@ export function readCookie(req: IncomingMessage, name = COOKIE): string | null {
   }
   return null;
 }
+
+// The session: the cookie, or the token the shared app page sends (its container is on another site, where a cookie won't go).
+export function sessionToken(req: IncomingMessage): string | null {
+  return req.headers.authorization?.match(/^Bearer ([\w-]{20,200})$/)?.[1] ?? readCookie(req);
+}
+
+// Pictures and videos are loaded by address, without headers. Their key is made from the session, ends with it, and opens
+// nothing else.
+export const mediaKey = (session: string) => sha256(`media:${session}`);
 
 // Secure unless the page is opened on this machine itself (no TLS there).
 export function cookieHeader(req: IncomingMessage, value: string, maxAgeMs: number): string {

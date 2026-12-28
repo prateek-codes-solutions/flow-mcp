@@ -34,6 +34,8 @@ const MIGRATIONS = [
   // On the owner's server: friends who have their own container.
   `CREATE TABLE friends(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, login TEXT NOT NULL, sandbox TEXT NOT NULL UNIQUE,
      url TEXT NOT NULL, off INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);`,
+  `ALTER TABLE sessions ADD COLUMN media_hash TEXT NULL;
+   CREATE INDEX sessions_media ON sessions(media_hash);`,
 ];
 
 export function openDb(file: string): Db {

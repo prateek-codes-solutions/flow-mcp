@@ -37,6 +37,7 @@ export class Friends {
     private http: typeof fetch = fetch,
     private env: NodeJS.ProcessEnv = process.env,
     private pause = sleep,
+    private appUrl: string | null = null, // the shared app page: friends are sent there, not to their container's own address
   ) {}
 
   private async token(): Promise<string> {
@@ -134,12 +135,12 @@ export class Friends {
         // OnDemand: opening the link wakes it.
         const url = String((await this.call("POST", `/${sandbox}/ports/add`, { port: 8900, auth: { anonymous: true }, activationMode: "OnDemand" })).ports[0].url);
         await this.call("PUT", `/${sandbox}/files`, key, `&path=${encodeURIComponent("/root/gemini-key")}&createDirs=true`);
-        const c = await this.inside(sandbox, "setup", url, name);
+        const c = await this.inside(sandbox, "setup", url, name, this.appUrl ?? "");
         const ok = await this.http(`${url}/api/health`, { signal: AbortSignal.timeout(20_000) });
         if (!ok.ok) throw new Error(`the new link answers ${ok.status}`);
         const id = Number(run(this.db, "INSERT INTO friends(name, login, sandbox, url, created) VALUES (?, ?, ?, ?, ?)", name, String(c.login), sandbox, url, Date.now()).lastInsertRowid);
         this.log(`friends: ${id} has their own container`);
-        return { id, login: String(c.login), password: String(c.password), url };
+        return { id, login: String(c.login), password: String(c.password), url: this.appUrl ?? url };
       } catch (e) {
         if (sandbox) await this.call("DELETE", `/${sandbox}`).catch((x) => this.log(`friends: LEFT BEHIND, delete it by hand: ${sandbox}: ${String(x)}`));
         throw e;
@@ -156,7 +157,7 @@ export class Friends {
     const f = this.get(id);
     return this.plainly("password", "Their container did not answer. Please try again.", async () => {
       const c = await this.inside(f.sandbox, "password");
-      return { login: String(c.login), password: String(c.password), url: f.url };
+      return { login: String(c.login), password: String(c.password), url: this.appUrl ?? f.url };
     });
   }
 

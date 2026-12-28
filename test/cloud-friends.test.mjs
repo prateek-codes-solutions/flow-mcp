@@ -44,7 +44,7 @@ async function azure(url, o = {}) {
   return answer(200, box);
 }
 
-const config = loadConfig({ UGC_CLOUD_HOME: `${scratch}/owner`, UGC_CLOUD_PORT: "0", UGC_CLOUD_FRIENDS: G, UGC_CLOUD_FRIENDS_IMAGE: "img-1" });
+const config = loadConfig({ UGC_CLOUD_HOME: `${scratch}/owner`, UGC_CLOUD_PORT: "0", UGC_CLOUD_FRIENDS: G, UGC_CLOUD_FRIENDS_IMAGE: "img-1", UGC_CLOUD_APP_URL: "https://app.test/", UGC_CLOUD_PUBLIC_URL: "https://owner.box.test" });
 const app = await createApp({ config, ext: fakeExt(), azure });
 await new Promise((ok) => app.server.listen(0, "127.0.0.1", ok));
 after(() => { app.close(); rmSync(scratch, { recursive: true, force: true }); });
@@ -60,8 +60,8 @@ test("adding a friend makes a private container for them; off, on, password, del
   const a = await call("POST", "/api/people", { name });
   assert.equal(a.status, 200);
   const [box] = az.boxes.values();
-  assert.partialDeepStrictEqual(a.body, { login: "asha-1234", password: "pw", url: `https://${box.id}.box.test` });
-  assert.deepEqual(box.did, ["setup", `https://${box.id}.box.test`, name]);
+  assert.partialDeepStrictEqual(a.body, { login: "asha-1234", password: "pw", url: "https://app.test" }, "friends are sent to the shared app page");
+  assert.deepEqual(box.did, ["setup", `https://${box.id}.box.test`, name, "https://app.test"]);
   assert.equal(box.egressPolicy.trafficInspection, "None");
   assert.equal(box.port.activationMode, "OnDemand");
   assert.deepEqual(box.sourcesRef, { diskImage: { id: "img-1", isPublic: false } });
@@ -71,6 +71,11 @@ test("adding a friend makes a private container for them; off, on, password, del
 
   box.state = "Stopped";
   az.seen = [];
+  const where = (login) => call("POST", "/api/where", { login }).then((r) => [r.status, r.body.url ?? r.body.error]);
+  assert.deepEqual(await where(" ASHA-1234 "), [200, `https://${box.id}.box.test`]);
+  assert.deepEqual(await where(out.match(/ID: (.+)/)[1]), [200, "https://owner.box.test"]);
+  assert.equal((await where("nobody-1"))[0], 400);
+  assert.deepEqual(az.seen, [], "asking where someone lives wakes nobody");
   const list = await call("GET", "/api/people");
   assert.deepEqual(az.seen, ["GET all"], "looking at the list wakes nobody");
   assert.deepEqual(list.body.people.map((p) => [p.id, p.name, p.awake]), [[1, "Owner", undefined], ["f1", name, false]]);
@@ -80,6 +85,7 @@ test("adding a friend makes a private container for them; off, on, password, del
   assert.equal((await call("POST", "/api/people/f1/delete", {})).status, 409, "only someone turned off can be deleted");
   assert.equal((await call("POST", "/api/people/f1/off", {})).body.people[1].off, true);
   assert.deepEqual([box.did[0], box.port.activationMode], ["off", "Manual"]);
+  assert.equal((await where("asha-1234"))[0], 403);
   await call("POST", "/api/people/f1/on", {});
   assert.deepEqual([box.did[0], box.port.activationMode], ["on", "OnDemand"]);
   await call("POST", "/api/people/f1/off", {});
@@ -112,4 +118,24 @@ test("one Chrome at a time: only those not in use, or finished with in this ad, 
   const used = (id) => id === 2 || id === 3;
   assert.deepEqual(toClose([1, 2, 3, 4], 2, [3], used), [1, 3, 4]);
   assert.deepEqual(toClose([1, 2, 3], 1, [], used), []);
+});
+
+test("the shared app page: a token instead of a cookie, only from that page; a media key opens media and nothing else", async () => {
+  const f = (path, o = {}) => fetch(base + path, { ...o, headers: { "x-ugc": "1", ...o.headers } });
+  const own = { origin: "https://app.test" };
+  const pre = await f("/api/login", { method: "OPTIONS", headers: { ...own, "access-control-request-method": "POST" } });
+  assert.deepEqual([pre.status, pre.headers.get("access-control-allow-origin")], [204, "https://app.test"]);
+  for (const origin of ["https://evil.test", "https://app.test.evil.test", "null"]) assert.equal((await f("/api/me", { headers: { origin } })).headers.get("access-control-allow-origin"), null);
+  const r = await f("/api/login", { method: "POST", headers: own, body: JSON.stringify({ login: out.match(/ID: (.+)/)[1], password: out.match(/Password: (.+)/)[1], token: true }) });
+  assert.equal(r.headers.get("set-cookie"), null);
+  assert.equal(r.headers.get("access-control-allow-origin"), "https://app.test");
+  const { token, media } = await r.json(), bearer = { authorization: "Bearer " + token };
+  assert.equal((await f("/api/me", { headers: bearer })).status, 200);
+  assert.ok(!JSON.stringify(app.db.prepare("SELECT * FROM sessions").all()).includes(media), "the key itself is not kept");
+  assert.equal((await f("/media/uploads/x?k=" + media)).status, 404, "signed in, no such picture");
+  assert.equal((await f("/media/uploads/x?k=" + token)).status, 401);
+  assert.equal((await f("/api/me?k=" + media)).status, 401);
+  assert.equal((await f("/api/me", { headers: { authorization: "Bearer " + media } })).status, 401);
+  await f("/api/logout", { method: "POST", headers: bearer });
+  assert.deepEqual([(await f("/api/me", { headers: bearer })).status, (await f("/media/uploads/x?k=" + media)).status], [401, 401]);
 });

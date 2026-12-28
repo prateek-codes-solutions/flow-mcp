@@ -1,6 +1,8 @@
 // UGC Ad Maker Cloud: the phone app. One question at a time. Contract: docs/cloud-plan.md.
 // Screens (the part after #): home = step 1, step=2..4, job=ID (script check, making, ready), history, accounts, account=ID,
 // people (the owner's page), invite=TOKEN. Sheets and the Google sign-in are one <dialog> with its own history entry, so phone Back closes them.
+import { HOME, media, server, setAt, signedInAt, signInAt, where } from "./net.js";
+
 const TYPES = ["image/jpeg", "image/png", "image/webp"];
 const MAX_BYTES = 20 * 1024 * 1024;
 const DRAFT = "ugc-cloud-draft", BRAND = "ugc-cloud-brand", TIP = "ugc-cloud-ios-tip";
@@ -26,19 +28,30 @@ const uploading = {}, fieldErr = {};
 // ---------- talking to the server ----------
 async function api(path, body, method) {
   method = method || (body === undefined ? "GET" : "POST");
-  const opt = { method, credentials: "same-origin", headers: { accept: "application/json" } };
+  const opt = { method, headers: { accept: "application/json" } };
   if (method !== "GET") opt.headers["x-ugc"] = "1";
   if (body instanceof Blob) { opt.headers["content-type"] = body.type || "application/octet-stream"; opt.body = body; }
   else if (body !== undefined) { opt.headers["content-type"] = "application/json"; opt.body = JSON.stringify(body); }
+  if (HOME && !signedInAt()) { signedOut(); throw Object.assign(new Error("Please sign in."), { status: 401 }); }
   let r;
-  try { r = await fetch(path, opt); }
-  catch { offline(true); throw new Error("Couldn't reach the app. Please check your internet and try again."); }
+  try { r = await server(path, opt); }
+  catch {
+    if (HOME && path === "/api/me" && navigator.onLine) await stillThere();
+    offline(true); throw new Error("Couldn't reach the app. Please check your internet and try again."); }
   offline(false);
   let data = {};
   try { data = await r.json(); } catch {}
-  if (r.status === 401 && path !== "/api/invite/accept") { me = null; signedOut(); throw Object.assign(new Error(data.error || "Please sign in again."), { status: 401 }); }
+  if (r.status === 401 && path !== "/api/invite/accept") { me = null; setAt(null); signedOut(); throw Object.assign(new Error(data.error || "Please sign in again."), { status: 401 }); }
   if (!r.ok) throw Object.assign(new Error(data.error || "Something went wrong. Please try again."), { status: r.status });
   return data;
+}
+
+// The container did not answer at all. Asleep and turned off (or deleted) looks like no internet from here, so ask the owner's server.
+async function stillThere() {
+  const e = await where(signedInAt().login).then(() => null, (x) => x);
+  if (!e || (e.status !== 400 && e.status !== 403)) return;
+  setAt(null); signedOut(); $("#lgErr").textContent = e.message;
+  throw Object.assign(e, { status: 401 });
 }
 
 function offline(on) {
@@ -230,8 +243,9 @@ function signedOut() {
     const login = $("#lgId").value.trim(), password = $("#lgPw").value, btn = $("#login .btn.primary");
     if (!login || !password) { $("#lgErr").textContent = "Please type your ID and password."; return $(login ? "#lgPw" : "#lgId").focus(); }
     btn.disabled = true;
-    try { await api("/api/login", { login, password }); me = accounts = jobs = people = null; swap("#home"); }
-    catch (err) { $("#lgErr").textContent = err.message; btn.disabled = false; }
+    btn.textContent = "Signing in…";
+    try { await (HOME ? signInAt(login, password) : api("/api/login", { login, password })); offline(false); me = accounts = jobs = people = null; swap("#home"); }
+    catch (err) { $("#lgErr").textContent = err.message; btn.disabled = false; btn.textContent = "Sign in"; }
   };
 }
 
@@ -401,7 +415,7 @@ async function upload(f, file) {
 
 // ---------- an ad: writing, script check, making, ready ----------
 let jobKind = "", jobPhase = "", editedId = null;
-const photoOf = (id) => `/media/uploads/${encodeURIComponent(id || "")}`;
+const photoOf = (id) => media(`/media/uploads/${encodeURIComponent(id || "")}`);
 const result = (j) => Math.round(j.result.seconds || j.input.length);
 const partName = (plan, i) => `${i === 0 ? "First" : plan.length > 2 && i === plan.length - 1 ? "Last" : "Next"} ${plan[i].seconds} seconds`;
 const failedClip = (j) => Number(/^Clip (\d+) did not work/.exec(j.progress?.message)?.[1]) || 0; // the server is finishing with fewer clips
@@ -451,8 +465,8 @@ const JOB = {
     ERR + '<p class="cost" id="cost"></p><div id="goBox"></div>' + act("rewrite", "Write it again", "line")),
   done: (j) => screen("", title(j.partial ? `Your ${result(j)}-second ad is ready` : "Your ad is ready",
       j.partial ? "The last part didn't work, so we finished it with the part that did. Only the finished part used credits." : `${esc(j.input.productName)}, ${result(j)} seconds`) + (j.partial ? whatHappened(j.partial.reason) : "") +
-      `<div class="player"><video playsinline preload="metadata" src="${esc(j.result.url)}#t=0.1" aria-label="Your finished ad"></video><button type="button" data-act="play" aria-label="Play your ad"><span>${playIcon(32)}</span></button></div>`,
-    ERR + `<div class="saves"><a class="btn primary" href="${esc(j.result.url)}" download="${esc(fileName(j))}">${icon("save")}Save to phone</a>${canShareFiles() ? `<button type="button" class="btn line" data-act="share" aria-label="Share">${icon("share")}</button>` : ""}</div>
+      `<div class="player"><video playsinline preload="metadata" src="${esc(media(j.result.url))}#t=0.1" aria-label="Your finished ad"></video><button type="button" data-act="play" aria-label="Play your ad"><span>${playIcon(32)}</span></button></div>`,
+    ERR + `<div class="saves"><a class="btn primary" href="${esc(media(j.result.url, true))}" download="${esc(fileName(j))}">${icon("save")}Save to phone</a>${canShareFiles() ? `<button type="button" class="btn line" data-act="share" aria-label="Share">${icon("share")}</button>` : ""}</div>
       <div class="links"><a href="#home">Make another ad</a><a href="#history">My ads</a></div>`),
   failed: (j) => screen("", `<div class="center"><span class="badge-big bad">${icon("x", 44, 2.6)}</span>${title("This ad didn't work", j.refunded ? "Your ad was given back. You can try again." : j.creditsUsed ? "We stopped, so no more credits are used. You can try again." : "Nothing was spent. You can try again.")}</div>` +
       whatHappened((typeof j.error === "string" ? j.error : j.error?.message || "Something went wrong.").replace(/ Your ad was given back, so it does not count\.$/, "")),
@@ -551,7 +565,7 @@ async function shareVideo(btn) {
   const j = job;
   btn.disabled = true;
   try {
-    const r = await fetch(j.result.url, { credentials: "same-origin" });
+    const r = await server(j.result.url);
     if (!r.ok) throw new Error();
     await navigator.share({ files: [new File([await r.blob()], fileName(j), { type: "video/mp4" })], title: j.input.productName || "My ad" });
   } catch (e) {
@@ -583,7 +597,7 @@ function paintHistory() {
   const brandName = (j) => (many ? ", " + esc(me.brands.find((b) => b.id === j.brandId)?.name || "") : "");
   put($("#active"), jobs.filter((j) => j.status === "active").map(activeCard).join(""));
   put(grid, !jobs.length ? `<div class="empty"><div class="cards" aria-hidden="true"><i></i><i></i><i><span>${playIcon(24)}</span></i></div><h2>No ads yet</h2><p>Your finished ads will be here, ready to save or share.</p><a class="btn primary" href="#home">${icon("plus", 22, 2.6)}Make my first ad</a></div>`
-    : jobs.filter((j) => j.status === "done" && j.result).map((j) => `<a class="ad" href="${link(j)}"><span class="pic"><video muted playsinline preload="metadata" tabindex="-1" aria-hidden="true" data-src="${esc(j.result.url)}#t=1"></video><span class="play">${playIcon(18)}</span></span><b>${name(j)}</b><small>${dayWord(j.created)}, ${result(j)} sec${brandName(j)}</small></a>`).join(""));
+    : jobs.filter((j) => j.status === "done" && j.result).map((j) => `<a class="ad" href="${link(j)}"><span class="pic"><video muted playsinline preload="metadata" tabindex="-1" aria-hidden="true" data-src="${esc(media(j.result.url))}#t=1"></video><span class="play">${playIcon(18)}</span></span><b>${name(j)}</b><small>${dayWord(j.created)}, ${result(j)} sec${brandName(j)}</small></a>`).join(""));
   const other = jobs.filter((j) => j.status === "failed" || j.status === "cancelled");
   put($("#other"), other.length ? `<h2>Not finished</h2><div class="box">${other.map((j) => `<a class="line" href="${link(j)}"><span class="t"><b>${name(j)}</b><small>${dayWord(j.created)}${brandName(j)}</small></span><span class="st">${j.status === "failed" ? "Didn't work" : "Stopped"}</span>${icon("next", 18)}</a>`).join("")}</div>` : "");
   grid.querySelectorAll("video[data-src]:not([src])").forEach((v) => lazy.observe(v));
@@ -830,7 +844,7 @@ const ACTS = {
   askOut: () => openSheet("Sign out?", `<p class="lead">You need your ID and password to come back.</p><p class="err" id="outErr" role="alert"></p><div class="stack">${act("signOut", "Sign out", "danger")}${act("closeSheet", "Stay signed in", "primary")}</div>`),
   async signOut(b) {
     b.disabled = true;
-    try { await api("/api/logout", {}); closeSheet(() => { me = accounts = jobs = people = null; swap("#home"); }); }
+    try { await api("/api/logout", {}); setAt(null); closeSheet(() => { me = accounts = jobs = people = null; swap("#home"); }); }
     catch (e) { $("#outErr").textContent = e.message; b.disabled = false; }
   },
   addPerson: addPersonSheet,

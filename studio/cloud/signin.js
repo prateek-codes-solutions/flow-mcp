@@ -5,10 +5,12 @@
 //   openAgySignin(container, {onDone}) - signs the person in to Antigravity: open a Google link, copy the code, paste it.
 // Both return {close(), back()}; back() goes one screen back and says whether it did.
 
+import { server } from "./net.js";
+
 async function api(path, body) {
-  const opts = { credentials: "same-origin", headers: { "x-ugc": "1" } };
+  const opts = { headers: { "x-ugc": "1" } };
   if (body !== undefined) Object.assign(opts, { method: "POST", body: JSON.stringify(body), headers: { "x-ugc": "1", "content-type": "application/json" } });
-  const r = await fetch(path, opts);
+  const r = await server(path, opts);
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || "Something went wrong. Try again.");
   return data;
@@ -389,7 +391,7 @@ export function openSignin(container, account, { intro, onBack, onSignedIn, onAc
     const mine = (stream = new AbortController());
     alive = Date.now();
     try {
-      const r = await fetch(`${base}/frames`, { credentials: "same-origin", cache: "no-store", signal: mine.signal });
+      const r = await server(`${base}/frames`, { cache: "no-store", signal: mine.signal });
       if (stream !== mine) return;
       if (r.status === 404) return waiting("The sign-in took too long and was closed. Please start again.", restart, "Start again");
       if (r.ok) await readMessages(r.body, onMessage);
