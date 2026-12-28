@@ -74,6 +74,7 @@ async function make(S, j) {
 
 // Google's sign-in as the phone sees it. Emails: bad@ is refused, odd@ gets a page we know nothing about.
 const PW = (w) => ({ key: "0:Passwd", x: 24, y: 196, w: w - 48, h: 56, type: "password", inputmode: "", label: "Enter your password", font: 16, color: "rgb(31,31,31)", bg: "rgb(255,255,255)", empty: true, focused: false });
+const COUNTRIES = ["United States (+1)", "Afghanistan (+93)", "\u00c5land Islands (+358)", ...Array.from({ length: 90 }, (_, i) => `Country ${i} (+${i + 400})`), "India (+91)", "Indonesia (+62)", "Zimbabwe (+263)"];
 const signins = new Map();
 async function push(S, s, phase, name, o = {}) {
   s.head = { phase, error: "", n: s.n, ...o };
@@ -88,9 +89,11 @@ async function input(S, s, i) {
     await push(S, s, "checking");
     await sleep(300);
     if (i.text.startsWith("bad")) return push(S, s, "email", null, { error: "Google did not accept that email address. Check the spelling and try again." });
-    return i.text.startsWith("odd") ? push(S, s, "live", "odd") : push(S, s, "live", "password", { fields: [PW(s.w)], help: true });
+    return i.text.startsWith("phone") ? push(S, s, "live", "phone") : i.text.startsWith("odd") ? push(S, s, "live", "odd") : push(S, s, "live", "password", { fields: [PW(s.w)], help: true });
   }
   if (i.type === "help") return push(S, s, "live", "options");
+  if (i.type === "tap" && s.name === "phone") return push(S, s, "live", "phone", { options: COUNTRIES });
+  if (i.type === "pick") { S.picked = i; return push(S, s, "live", "phone"); }
   if (i.type === "tap" && s.name === "options") return push(S, s, "live", "approve", { approve: true });
   if (i.enter) return push(S, s, "signedIn");
   if (s.name) return push(S, s, s.head.phase, s.name, s.head);

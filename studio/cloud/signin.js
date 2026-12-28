@@ -95,6 +95,38 @@ export function openSignin(container, account, { intro, onBack, onSignedIn, onAc
     show(live);
   }
 
+  // ---------- a long list on Google's page (countries): our own list with a search, instead of a tiny one to scroll ----------
+  const pickHead = el("h2", { tabindex: "-1" });
+  const pickFind = el("input", { type: "search", "aria-label": "Search the list", placeholder: "Search", autocomplete: "off", autocorrect: "off", spellcheck: "false", enterkeyhint: "search", oninput: () => fillPick() });
+  const pickList = el("div", { class: "gs-options" });
+  const pick = el("div", { class: "gs-screen gs-pick" }, el("div", { class: "gs-picktop gs-title" }, pickHead, pickFind), pickList);
+  let options = null, optionsKey = "", pickedAt = -1;
+  function fillPick() {
+    const plain = (t) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase(), want = plain(pickFind.value.trim());
+    let rows = options.map((text, index) => ({ text, index })).filter((o) => o.text && plain(o.text).includes(want));
+    if (!want && /Calcutta|Kolkata/.test(Intl.DateTimeFormat().resolvedOptions().timeZone)) rows = [...rows.filter((o) => /^India \(/.test(o.text)).slice(0, 1), ...rows];
+    pickList.replaceChildren(...rows.map((o) => el("button", { type: "button", onclick: () => choose(o) }, o.text)), ...(rows.length ? [] : [el("p", { class: "small" }, "Nothing found. Try fewer letters.")]));
+  }
+  function choose(o) {
+    pickFind.blur();
+    chose = true;
+    send({ type: "pick", ...o });
+    pickedAt = handled();
+    show(live);
+  }
+  function showPick(list) {
+    const key = list.join("|");
+    if (key !== optionsKey || pick.hidden) {
+      optionsKey = key;
+      options = list;
+      pickHead.textContent = list.filter((t) => /\(\+\d+\)/.test(t)).length > 5 ? "Choose your country" : "Choose one";
+      pickFind.value = "";
+      fillPick();
+      show(pick);
+      dialog && (dialog.scrollTop = 0);
+    }
+  }
+
   // ---------- in between: a spinner, a success or an error ----------
   const waitIcon = el("span", { class: "spin lg", "aria-hidden": "true" });
   const waitText = el("p", { role: "status" });
@@ -131,7 +163,7 @@ export function openSignin(container, account, { intro, onBack, onSignedIn, onAc
   const ready = el("div", { class: "gs-done" }, el("div", { class: "gs-ok" }, el("span", {}, svg("M5 12.5l4.5 4.5L19 7.5", 66, 2.6)), el("h2", { tabindex: "-1" }, "You're signed in"), doneText), el("div", { class: "gs-doneBtns" }, goBtn, otherBtn));
 
   const steps = el("div", { class: "prog", role: "img" }, el("i"), el("i"), el("i"));
-  const screens = [form, ways, wait, live, ready];
+  const screens = [form, ways, pick, wait, live, ready];
   function show(which) {
     const n = which === form ? 1 : which === ready ? 3 : 2, changed = which.hidden || !which.isConnected;
     for (const s of screens) s.hidden = s !== which;
@@ -288,15 +320,15 @@ export function openSignin(container, account, { intro, onBack, onSignedIn, onAc
     current?.input.blur();
   });
   img.addEventListener("mousedown", keepFocus);
-  // A long page is one long picture that the phone scrolls itself. Only when a part of Google's page scrolls on its own
-  // does the drag go to the server: first our own scrolling is used up, the rest moves the page there.
+  // A long page is one long picture that the phone scrolls itself. Only a drag that starts on a part of Google's page
+  // that scrolls on its own goes to the server, which scrolls that part.
   let drag = null, dragged = false;
   img.addEventListener("pointerdown", (e) => {
     dragged = false;
     drag = null;
     if (!head.inner) return;
-    const box = img.getBoundingClientRect(), k = head.w / box.width;
-    drag = { y: e.clientY, top: stage.scrollTop, left: 0, k, at: { x: (e.clientX - box.left) * k, y: (e.clientY - box.top) * k } };
+    const box = img.getBoundingClientRect(), k = head.w / box.width, at = { x: (e.clientX - box.left) * k, y: (e.clientY - box.top) * k }, r = head.inner;
+    drag = { y: e.clientY, top: stage.scrollTop, left: 0, k, at, inside: at.x >= r.x && at.x <= r.x + r.w && at.y >= r.y && at.y <= r.y + r.h };
     img.setPointerCapture(e.pointerId);
   });
   img.addEventListener("pointermove", (e) => {
@@ -304,12 +336,11 @@ export function openSignin(container, account, { intro, onBack, onSignedIn, onAc
     const dy = drag.y - e.clientY;
     if (Math.abs(dy) < 8 && !dragged) return;
     dragged = true;
+    if (drag.inside) return void (drag.left = dy);
     stage.scrollTop = drag.top + dy;
-    drag.left = dy - (stage.scrollTop - drag.top);
-    page.style.transform = `translateY(${-drag.left}px)`;
   });
   img.addEventListener("pointerup", () => {
-    if (drag && dragged && Math.abs(drag.left) > 4) send({ type: "scroll", ...drag.at, dy: drag.left * drag.k });
+    if (drag && dragged && Math.abs(drag.left) > 4) send({ type: "scroll", ...drag.at, dy: drag.left * drag.k * 2 }); // twice as far: there is no glide after the finger lifts
     drag = null;
   });
 
@@ -345,6 +376,7 @@ export function openSignin(container, account, { intro, onBack, onSignedIn, onAc
     layFields(h.fields);
     if (workFrom >= 0 && h.n > workFrom) rest();
     words();
+    if (h.options && h.n > pickedAt) return showPick(h.options);
     const which = h.help && !chose ? ways : live; // H2 is asked once, and never when Google wants something else
     if (which.hidden) show(which);
   }
@@ -399,6 +431,7 @@ export function openSignin(container, account, { intro, onBack, onSignedIn, onAc
     finished = emailSent = chose = viaPhone = false;
     head = {};
     queue.length = 0;
+    pickedAt = -1;
     layFields([]);
     rest();
     formErr.textContent = "";
@@ -441,7 +474,8 @@ export function openSignin(container, account, { intro, onBack, onSignedIn, onAc
   }
   function goBack() {
     if (finished || form.hidden === false) return false;
-    if (!live.hidden && head.help) { chose = viaPhone = false; current?.input.blur(); show(ways); }
+    if (!pick.hidden) choose({ index: -1, text: "" });
+    else if (!live.hidden && head.help) { chose = viaPhone = false; current?.input.blur(); show(ways); }
     else restart();
     return true;
   }

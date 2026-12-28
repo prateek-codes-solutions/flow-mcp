@@ -63,7 +63,15 @@ export interface Head {
   help?: boolean; // Google offers "Try another way"
   approve?: boolean; // Google waits for a Yes on the person's own phone
   welcome?: boolean; // signed in, but Flow shows a message to accept first
-  inner?: boolean; // part of the page scrolls on its own
+  inner?: Box | null; // the part of the page that scrolls on its own
+  options?: string[]; // a long list is open (countries): the phone shows it as its own list, with a search
+}
+
+interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 // Message to the phone: header length, picture length (32-bit), JSON header, picture (WebP, may be empty).
@@ -80,6 +88,7 @@ export type Input =
   | { type: "fill"; key: string; text?: string; enter?: boolean }
   | { type: "tap"; x: number; y: number }
   | { type: "scroll"; x: number; y: number; dy: number }
+  | { type: "pick"; index: number; text: string } // index -1 closes the list
   | { type: "help" }
   | { type: "close" };
 
@@ -100,6 +109,7 @@ export function parseInput(b: any): Input | string {
   if (b.type === "tap") return num(b.x) && num(b.y) ? { type: "tap", x: b.x, y: b.y } : "The tap had no position.";
   if (b.type === "scroll")
     return num(b.x) && num(b.y) && num(b.dy) ? { type: "scroll", x: b.x, y: b.y, dy: clamp(b.dy, -3000, 3000, 0) } : "The scroll had no distance.";
+  if (b.type === "pick") return Number.isInteger(b.index) && b.index >= -1 && b.index < 2000 && typeof b.text === "string" && b.text.length <= 200 ? { type: "pick", index: b.index, text: b.text } : "Nothing was chosen.";
   if (b.type === "help" || b.type === "close") return { type: b.type };
   return "That action is not supported.";
 }
@@ -173,11 +183,32 @@ function look() {
     const r = b?.getBoundingClientRect();
     if (r) help = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
   }
+  const lists = [...document.querySelectorAll("[role=listbox]")].filter(shown);
+  // Google asks for a phone number with a country that is not India: where its closed country button is, and India's place.
+  let country: { x: number; y: number; index: number; text: string } | null = null;
+  for (const list of google && !lists.length ? document.querySelectorAll("[role=listbox]") : []) {
+    const all = [...list.querySelectorAll("[role=option]")];
+    // By Google's country code: the name may be in another language. +91 makes sure that this is a phone list.
+    const index = all.findIndex((o) => o.getAttribute("data-value") === "in" && /\+91\b/.test(o.textContent ?? ""));
+    if (index < 0 || all[index].getAttribute("aria-selected") === "true") continue;
+    let box: Element | null | undefined;
+    for (let e = list.parentElement; e && !box; e = e.parentElement) box = e.querySelector("[aria-haspopup=listbox],[role=combobox]");
+    if (!box || !shown(box)) continue;
+    const r = box.getBoundingClientRect();
+    country = { x: r.x + r.width / 2, y: r.y + r.height / 2, index, text: (all[index].textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 80) };
+  }
+  const options = [...(lists.at(-1)?.querySelectorAll("[role=option]") ?? [])].map((e) => text(e).replace(/\s+/g, " ").slice(0, 80));
+  // The smallest scrolling part: an open menu lies on top of a scrolling page.
+  const inner = [...document.querySelectorAll("body *")]
+    .filter((e) => e.scrollHeight > e.clientHeight + 20 && e.clientHeight > 120 && /auto|scroll/.test(getComputedStyle(e).overflowY) && shown(e))
+    .map((e) => e.getBoundingClientRect())
+    .sort((a, b) => a.width * a.height - b.width * b.height)[0];
   const email = inputs.find((e) => shown(e) && (e.id === "identifierId" || e.name === "identifier" || e.type === "email"));
   const dialogs = [...document.querySelectorAll("[role=dialog],[role=alertdialog],dialog[open]")].filter(shown);
   return {
     fields,
     help,
+    country,
     ready: document.readyState === "complete",
     emailKey: google && email ? `${inputs.indexOf(email)}:${email.name || email.id}` : null,
     emailBad: email?.getAttribute("aria-invalid") === "true",
@@ -186,12 +217,26 @@ function look() {
     dialog: dialogs.some((d) => !/what.s new/i.test(text(d))), // flow-mcp closes "What's new" itself
     height: document.documentElement.scrollHeight,
     view: window.innerHeight,
-    inner: [...document.querySelectorAll("body *")].some(
-      (e) => e.scrollHeight > e.clientHeight + 20 && e.clientHeight > 120 && /auto|scroll/.test(getComputedStyle(e).overflowY) && shown(e),
-    ),
+    inner: inner ? { x: inner.x, y: inner.y, w: inner.width, h: inner.height } : null,
+    options: options.length > 8 && options.length < 2000 ? options : undefined,
   };
 }
 type Look = ReturnType<typeof look>;
+
+// Runs inside the page: brings one option of the open list into view and says where to click it, if it is really there.
+export function findOption({ index, text }: { index: number; text: string }) {
+  const lists = [...document.querySelectorAll("[role=listbox]")].filter((e) => {
+    const r = e.getBoundingClientRect();
+    return r.width > 8 && r.height > 8 && getComputedStyle(e).visibility === "visible" && !e.closest("[aria-hidden=true]");
+  });
+  const o = lists.at(-1)?.querySelectorAll<HTMLElement>("[role=option]")[index];
+  if (!o || o.innerText.trim().replace(/\s+/g, " ").slice(0, 80) !== text) return null;
+  o.scrollIntoView({ block: "center", behavior: "instant" });
+  const r = o.getBoundingClientRect();
+  const x = r.x + r.width / 2;
+  const y = r.y + r.height / 2;
+  return o.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+}
 
 // A phone watching. write calls done when the message has left for the network, so only one is ever on its way: while a
 // slow phone is busy, newer pictures replace each other here instead of queueing.
@@ -214,6 +259,7 @@ export class Session {
   private height: number;
   private grown = 0;
   private path = "";
+  private india = ""; // the page where India was already chosen: whatever the person picks after that stays
   private timer: NodeJS.Timeout | null = null;
   private capturing = false;
   private again = false;
@@ -378,6 +424,11 @@ export class Session {
       const l = await this.look();
       if (!l) return void (this.again = true);
       if (l.refused) return this.fail(REFUSED);
+      if (l.country && l.ready && this.india !== this.path) {
+        this.india = this.path;
+        await this.chooseIndia(l.country).catch(() => {}); // not chosen: the person picks it from the list
+        return void (this.again = true);
+      }
       // (l.view: just after a resize the page may still be laid out for the old size.)
       if (l.view === this.height && l.height > this.height && this.grown < 3 && this.height < MAX_HEIGHT) {
         this.grown++;
@@ -401,6 +452,7 @@ export class Session {
         approve: l.approve,
         welcome: l.dialog && this.sawGoogle && looksSignedIn(this.page.url()),
         inner: l.inner,
+        options: l.options,
       };
       const image = Buffer.from(data, "base64");
       const newImage = !image.equals(this.image);
@@ -471,12 +523,31 @@ export class Session {
     else if (i.type === "scroll") {
       await mouse.move(i.x, i.y);
       await mouse.wheel(0, i.dy);
+    } else if (i.type === "pick") {
+      if (i.index < 0) return this.page.keyboard.press("Escape");
+      const at = await this.page.evaluate(findOption, { index: i.index, text: i.text });
+      if (!at) throw new Error("the option is not there any more");
+      await mouse.click(at.x, at.y);
+      await sleep(250); // the menu fades out
     } else if (i.type === "help") {
       const l = await this.look();
       if (l?.help) await mouse.click(l.help.x, l.help.y);
     } else if (i.type === "close") await this.close();
     else if (this.head.phase === "opening") this.pendingEmail = i.text;
     else if (this.head.phase === "email") void this.submitEmail(i.text).catch(() => this.fail(NOT_OPENED));
+  }
+
+  // The people using this app have Indian numbers (owner, 2026-12-28); Google starts on the United States.
+  private async chooseIndia(c: { x: number; y: number; index: number; text: string }) {
+    await this.page.mouse.click(c.x, c.y);
+    for (let i = 0; i < 8; i++) {
+      await sleep(200); // the list opens
+      const at = await this.page.evaluate(findOption, { index: c.index, text: c.text });
+      if (!at) continue;
+      await this.page.mouse.click(at.x, at.y);
+      return void (await sleep(300));
+    }
+    await this.page.keyboard.press("Escape");
   }
 
   // Types only once the wanted field really has the focus, so a password can't land in whatever took its place.

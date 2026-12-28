@@ -24,6 +24,7 @@ const GOOGLE = {
   password: '<h1>Welcome</h1><p>name@gmail.com</p><div style="position:absolute;left:24px;right:24px;top:196px;height:56px;border:1px solid #747775;border-radius:4px;padding:17px 14px;color:#444746">Enter your password</div><div style="position:absolute;right:24px;top:310px;background:#0b57d0;color:#fff;border-radius:20px;padding:10px 24px">Next</div>',
   options: "<h1>Verify it's you</h1><p>Choose how you want to sign in:</p><p style='padding:18px 0;border-bottom:1px solid #ddd'>Tap <b>Yes</b> on your phone or tablet</p><p style='padding:18px 0'>Enter your password</p>",
   approve: "<h1>2-Step Verification</h1><p>name@gmail.com</p><h2 style='font:400 72px Arial;text-align:center;margin:24px'>47</h2><p><b>Check your phone</b><br>Google sent a notification to your phone. Tap Yes on the notification, then tap 47.</p><p style='color:#0b57d0'>Resend it</p><p style='color:#0b57d0'>Try another way</p>",
+  phone: "<h1>Confirm your number</h1><p>US +1</p>",
   odd: "<h1>Verify it's you</h1><p>A page nobody expected.</p>",
 };
 const drawn = new Map();
@@ -141,6 +142,20 @@ const T = {
   },
 
   // 32 seconds with one account; then with none; an unexpected Google page stays usable.
+  // Google's long country list is shown as our own, with a search.
+  async countries() {
+    const S = fresh({ accounts: [] });
+    await phone(S); await tap("Next"); await page.locator("#gsEmail").fill("phone@gmail.com"); await tap("Continue");
+    const g = page.locator(".gs-page img"); await g.waitFor();
+    await g.click({ position: { x: 60, y: 200 } }); await see("Choose your country"); await shot("signin-country");
+    assert.equal(await page.locator(".gs-options button").first().innerText(), "India (+91)");
+    await page.getByLabel("Search the list").fill("aland"); assert.deepEqual(await page.locator(".gs-options button").allInnerTexts(), ["\u00c5land Islands (+358)"]);
+    await page.getByLabel("Search the list").fill("indi"); await page.locator(".gs-options button").first().click();
+    await gone("Choose your country"); await page.waitForTimeout(600);
+    assert.deepEqual([S.picked.text, S.picked.index], ["India (+91)", 93]);
+    await page.waitForTimeout(500); await g.click({ position: { x: 60, y: 200 } }); await see("Choose your country");
+    await page.goBack(); await gone("Choose your country"); await page.waitForTimeout(600); assert.equal(S.picked.index, -1);
+  },
   async gate32() {
     const S = fresh(); account(S, "My Google 1");
     await phone(S); await see("48 credits");
