@@ -112,3 +112,12 @@ sandbox from that image (`src/cloud/friends.ts`) and `friend.sh` sets it up insi
   https://example.invalid`, no database, no Gemini key, no `/etc/ugc-cloud.ready`; then `aca sandbox commit`. Azure sets
   a new image to delete itself after 30 days: turn that off (POST `.../diskimages/<id>/lifecycle`).
 - A new image only changes friends added later. Containers that exist are updated one by one (`aca sandbox exec`).
+
+### The shared app page
+
+One link for everyone: a free Azure Static Web App (`ugc-ad-maker`) with the files of `studio/cloud`. It wakes no container
+until someone signs in or opens the app signed in. `UGC_CLOUD_APP_URL` in every container's `/etc/ugc-cloud.env` names it.
+After changing `studio/cloud`, publish again:
+
+    node deploy/cloud/app-page.mjs <new folder> <the owner's server, https://...>
+    SWA_CLI_DEPLOYMENT_TOKEN=... npx @azure/static-web-apps-cli deploy <that folder> --env production
