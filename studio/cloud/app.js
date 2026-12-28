@@ -623,38 +623,43 @@ function paintAccounts() {
 }
 
 // ---------- the owner's page: people, their IDs and passwords ----------
-let people = null;
-const loadPeople = async () => { people = (await api("/api/people")).people; };
+let people = null, ownBox = false; // ownBox: everyone added gets a container of their own
+const loadPeople = async () => { const d = await api("/api/people"); people = d.people; ownBox = d.own; };
 function peopleView() {
   show(screen(`<header class="plaintop">${backBtn}<h1>People</h1></header>`, '<p class="small">Everyone signs in with the ID and password you make here.</p><div class="box" id="people"></div>', act("addPerson", "Add a person", "primary"), "tabbed home"));
   paintPeople();
 }
 function paintPeople() {
-  put($("#people"), !people ? '<p class="small pad">Loading…</p>' : people.map((p) => `<button type="button" class="line" data-person="${p.id}"><span class="t"><b>${esc(p.name)}${p.admin ? " (you)" : ""}</b><small>${p.off ? '<span class="warn">Turned off</span>' : p.today.limit == null ? plural(p.today.used, "ad") + " today" : `${p.today.used} of ${p.today.limit} ads today`}</small></span>${icon("next", 18)}</button>`).join(""));
+  put($("#people"), !people ? '<p class="small pad">Loading…</p>' : people.map((p) => `<button type="button" class="line" data-person="${p.id}"><span class="t"><b>${esc(p.name)}${p.admin ? " (you)" : ""}</b><small>${p.off ? '<span class="warn">Turned off</span>' : p.own ? (p.awake == null ? "Own container" : p.awake ? "Own container, on now" : "Own container, asleep") : p.today.limit == null ? plural(p.today.used, "ad") + " today" : `${p.today.used} of ${p.today.limit} ads today`}</small></span>${icon("next", 18)}</button>`).join(""));
 }
 function personSheet(id) {
-  const p = people.find((x) => x.id === id);
-  const body = openSheet(p.name, `<p class="lead">${p.login ? "ID: " + esc(p.login) : "No ID yet."}<br>${plural(p.made, "ad")} made in total.</p><p class="err" id="ppErr" role="alert"></p><div class="stack">${act("newPw", p.login ? "Make a new password" : "Make an ID and password", "primary")}${p.admin ? "" : act("onOff", p.off ? "Turn on again" : "Turn off", p.off ? "line" : "danger")}</div><p class="small">${p.login ? "A new password stops the old one and signs them out." : ""}${p.admin || p.off ? "" : " Turning off signs them out. Their ads are kept."}</p>`);
-  const send = async (b, what, then) => { b.disabled = true; try { const d = await api(`/api/people/${id}/${what}`, {}); people = d.people; then(d); } catch (e) { $("#ppErr").textContent = e.message; b.disabled = false; } };
+  const p = people.find((x) => String(x.id) === id);
+  const body = openSheet(p.name, `<p class="lead">${p.login ? "ID: " + esc(p.login) : "No ID yet."}<br><span id="ppUse">${p.own ? (p.off ? "" : "Counting their ads…") : plural(p.made, "ad") + " made in total."}</span></p><p class="err" id="ppErr" role="alert"></p><div class="stack">${act("newPw", p.login ? "Make a new password" : "Make an ID and password", "primary")}${p.admin ? "" : act("onOff", p.off ? "Turn on again" : "Turn off", p.off ? "line" : "danger")}</div><p class="small">${p.login ? "A new password stops the old one and signs them out." : ""}${p.admin || p.off ? "" : " Turning off signs them out. Their ads are kept."}</p>${p.own && p.off ? act("askDelete", "Delete for good", "danger") : ""}`);
+  if (p.own && !p.off) api(`/api/people/${id}`).then((u) => `${u.today.used} of ${u.today.limit} ads today, ${u.made} in total.`, (e) => e.message).then((t) => { if (body.person === id) $("#ppUse").textContent = t; });
+  body.person = id;
+  const send = async (b, what, then) => { b.disabled = true; if (p.own) b.textContent = "One moment…"; try { const d = await api(`/api/people/${id}/${what}`, {}); people = d.people; then(d); } catch (e) { if ($("#ppErr")) personSheet(id); if ($("#ppErr")) $("#ppErr").textContent = e.message; } };
+  body.askDelete = () => { openSheet(`Delete ${p.name}?`, `<p class="lead">Their container, their ads and their Google sign-in are gone for good. You can't undo this.</p><p class="err" id="ppErr" role="alert"></p><div class="stack">${act("deletePerson", "Delete for good", "danger")}${act("closeSheet", "Keep", "primary")}</div>`); };
+  body.deletePerson = (b) => send(b, "delete", () => { closeSheet(paint); say("Deleted."); });
   body.newPw = (b) => send(b, "password", (d) => credentials(p.name, d));
   body.onOff = (b) => send(b, p.off ? "on" : "off", () => { closeSheet(paint); say(p.off ? "Turned on." : "Turned off."); });
 }
 function addPersonSheet() {
-  const body = openSheet("Add a person", `<form class="stack"><label for="ppName">What is their name?</label><input type="text" id="ppName" maxlength="40" autocomplete="off"><p class="err" id="ppErr" role="alert"></p><button class="btn primary">Make ID and password</button></form>`);
+  const body = openSheet("Add a person", `<form class="stack"><label for="ppName">What is their name?</label><input type="text" id="ppName" maxlength="40" autocomplete="off"><p class="err" id="ppErr" role="alert"></p>${ownBox ? '<p class="small" id="ppWait" role="status">They get their own small container. This takes about 20 seconds.</p>' : ""}<button class="btn primary">Make ID and password</button></form>`);
   $("form", body).onsubmit = async (e) => {
     e.preventDefault();
     const name = $("#ppName").value.trim(), btn = $("form .btn", body);
     if (!name) return void ($("#ppErr").textContent = "Please type a name.");
     btn.disabled = true;
+    if (ownBox) $("#ppWait").textContent = "Making their container… please keep this open.";
     try { const d = await api("/api/people", { name }); people = d.people; credentials(name, d); }
-    catch (err) { $("#ppErr").textContent = err.message; btn.disabled = false; }
+    catch (err) { if (!$("#ppName")) return; $("#ppErr").textContent = err.message; if (ownBox) $("#ppWait").textContent = ""; btn.disabled = false; }
   };
   $("#ppName").focus();
 }
 // The only time the password can be seen: the server keeps a scrambled copy.
-function credentials(name, { login, password }) {
+function credentials(name, { login, password, url }) {
   const body = openSheet("Send this to " + name, `<dl class="creds"><div><dt>ID</dt><dd>${esc(login)}</dd></div><div><dt>Password</dt><dd>${esc(password)}</dd></div></dl><p class="small">The password is shown only now. You can always make a new one.</p><p class="small" id="crMsg" role="status"></p><div class="stack">${navigator.share ? act("sendCreds", "Send", "primary") : ""}${act("copyCreds", "Copy", navigator.share ? "line" : "primary")}</div>`);
-  body.text = `UGC Ad Maker\nOpen: ${location.origin}\nID: ${login}\nPassword: ${password}`;
+  body.text = `UGC Ad Maker\nOpen: ${url || location.origin}\nID: ${login}\nPassword: ${password}`;
 }
 
 const thisAccount = () => (accounts || []).find((a) => a.id === Number(route().v));
@@ -831,6 +836,8 @@ const ACTS = {
   addPerson: addPersonSheet,
   newPw: (b) => $("#sheetBody").newPw(b),
   onOff: (b) => $("#sheetBody").onOff(b),
+  askDelete: () => $("#sheetBody").askDelete(),
+  deletePerson: (b) => $("#sheetBody").deletePerson(b),
   sendCreds: () => navigator.share({ text: $("#sheetBody").text }).catch(() => {}),
   copyCreds: () => navigator.clipboard.writeText($("#sheetBody").text).then(() => ($("#crMsg").textContent = "Copied."), () => ($("#crMsg").textContent = "Couldn't copy. Press and hold the text instead.")),
   redeem: redeemSheet,
@@ -883,7 +890,7 @@ document.addEventListener("click", (e) => {
   if (d.next) return next(Number(d.next), b);
   if (d.pick) return document.getElementById(d.pick).click();
   if (d.part) return editPart(Number(d.part));
-  if (d.person) return personSheet(Number(d.person));
+  if (d.person) return personSheet(d.person);
   if (d.signin) return signInOr($("#acctErr") || $("#acErr") || $("#actErr"), route().k === "job" ? "job" : "account", Number(d.signin));
 });
 document.addEventListener("change", (e) => {

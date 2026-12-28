@@ -14,6 +14,7 @@ import { addPerson, disableUser, newPassword, signInWith, RateLimit, SESSION_MS,
 import { entitlement, redeem, today } from "./codes.js";
 import { config as defaultConfig, type Config } from "./config.js";
 import { geminiScripts, geminiWrite } from "./gemini-script.js";
+import { Friends } from "./friends.js";
 import { all, one, openDb, run, type Db } from "./db.js";
 import { JOB_ID, Jobs, UPLOAD_ID, type CloudAgy } from "./jobs.js";
 import { HttpError, type CloudExt, type Handler, type HandlerCtx, type User } from "./types.js";
@@ -51,6 +52,7 @@ export interface AppOptions {
   config?: Config;
   ext?: CloudExt;
   makeWorker?: MakeWorker;
+  azure?: typeof fetch; // tests
   agy?: CloudAgy;
   media?: Media;
   staticDir?: string;
@@ -165,24 +167,42 @@ export async function createApp(o: AppOptions = {}): Promise<App> {
       made: Number(u.made),
       today: today(db, Number(u.id), config.adsPerDay),
     }));
-  admin("GET", /^\/api\/people$/, ({ json }) => json(200, { people: people() }));
+  // With friends set, everyone the owner adds gets a container of their own; their ids here start with "f".
+  const friends = config.friends ? new Friends(db, config.friends, log, o.azure) : null;
+  const everyone = async () => [
+    ...people().filter((p) => p.login || !friends),
+    ...((await friends?.list()) ?? []).map((f) => ({ id: `f${f.id}`, name: f.name, login: f.login, admin: false, off: f.off, own: true, awake: f.awake, url: f.url })),
+  ];
+  const theirs = (path: string, method: string, h: (id: number, f: Friends) => Promise<object>) =>
+    admin(method, new RegExp(`^/api/people/f(\\d+)${path}$`), async ({ params, json }) => {
+      if (!friends) throw new HttpError(404, "That person was not found.");
+      const out = await h(Number(params[0]), friends);
+      json(200, method === "GET" ? out : { ...out, people: await everyone() });
+    });
+  theirs("", "GET", (id, f) => f.usage(id));
+  theirs("/password", "POST", (id, f) => f.password(id));
+  theirs("/on", "POST", async (id, f) => (await f.turn(id, true), {}));
+  theirs("/off", "POST", async (id, f) => (await f.turn(id, false), {}));
+  theirs("/delete", "POST", async (id, f) => (await f.remove(id), {}));
+  admin("GET", /^\/api\/people$/, async ({ json }) => json(200, { people: await everyone(), own: Boolean(friends) }));
   admin("POST", /^\/api\/people$/, async ({ body, json }) => {
     const { name } = await body();
     if (typeof name !== "string" || !name.trim() || name.trim().length > 40) throw new HttpError(400, "Please type a name (at most 40 letters).");
+    if (friends) return json(200, { ...(await friends.add(name.trim())), people: await everyone() });
     const made = addPerson(db, name.trim());
     log(`user ${made.id} added on the owner's page`);
     json(200, { ...made, people: people() });
   });
-  admin("POST", /^\/api\/people\/(\d+)\/password$/, ({ req, user, params, json }) => {
+  admin("POST", /^\/api\/people\/(\d+)\/password$/, async ({ req, user, params, json }) => {
     const id = Number(personOf(params[0]).id);
-    json(200, { ...newPassword(db, id, id === user.id ? readCookie(req) : null), people: people() });
+    json(200, { ...newPassword(db, id, id === user.id ? readCookie(req) : null), people: await everyone() });
   });
-  admin("POST", /^\/api\/people\/(\d+)\/(on|off)$/, ({ user, params, json }) => {
+  admin("POST", /^\/api\/people\/(\d+)\/(on|off)$/, async ({ user, params, json }) => {
     const id = Number(personOf(params[0]).id);
     if (id === user.id) throw new HttpError(400, "You can't turn yourself off.");
     if (params[1] === "off") disableUser(db, id);
     else run(db, "UPDATE users SET disabled = 0 WHERE id = ?", id);
-    json(200, { people: people() });
+    json(200, { people: await everyone() });
   });
   add("POST", /^\/api\/codes\/redeem$/, async ({ req, user, body, json }) => {
     if (!limits.hit(`redeem-user:${user.id}`, 5, 60_000) || !limits.hit(`redeem-ip:${clientIp(req)}`, 20, 86_400_000))

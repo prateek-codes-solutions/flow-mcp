@@ -65,6 +65,7 @@ export interface AccountsApi {
   // FLOW_MCP_CDP_PORT, FLOW_MCP_PORT, FLOW_MCP_OUTPUT, DISPLAY. Chrome started by B must use the same profile and port.
   env(accountId: number): Record<string, string>;
   isBusy(accountId: number): boolean;
+  inUse(accountId: number): boolean; // an ad or a credit reading is using it
   // The account's brand id, or null when there is no such account.
   brandOf(accountId: number): number | null;
   userCanUseBrand(userId: number, brandId: number): boolean;
@@ -77,5 +78,6 @@ export interface CloudExt {
   agyStatus(userId: number): Promise<{ signedIn: boolean; email: string | null; shared?: boolean }>;
   // Makes sure the account's Chrome is running on its CDP port. A calls it before every use of an account; if it throws,
   // A logs it and goes on (flow-mcp then launches Chrome itself).
-  ensureChrome(accountId: number): Promise<{ cdpPort: number }>;
+  // done: accounts of the same ad that are not needed right now; a small machine may close their Chrome.
+  ensureChrome(accountId: number, done?: number[]): Promise<{ cdpPort: number }>;
 }

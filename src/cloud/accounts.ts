@@ -60,6 +60,7 @@ export class Accounts implements AccountsApi {
   }
 
   isBusy = (id: number) => this.busy.has(id);
+  inUse = (id: number) => this.busy.has(id) || this.readings.has(id);
   brandOf = (id: number): number | null => (this.row(id) ? Number(this.row(id)!.brand_id) : null);
   userCanUseBrand = (userId: number, brandId: number) => Boolean(one(this.db, "SELECT 1 FROM user_brands WHERE user_id = ? AND brand_id = ?", userId, brandId));
 
@@ -122,14 +123,14 @@ export class Accounts implements AccountsApi {
   }
 
   // B starts the account's Chrome. Until that exists (or if it fails) flow-mcp launches Chrome itself.
-  async ready(id: number): Promise<void> {
+  async ready(id: number, done: number[] = []): Promise<void> {
     await this.readings.get(id);
-    await this.chrome(id);
+    await this.chrome(id, done);
   }
 
-  private async chrome(id: number): Promise<void> {
+  private async chrome(id: number, done: number[]): Promise<void> {
     try {
-      await this.ext.ensureChrome(id);
+      await this.ext.ensureChrome(id, done);
     } catch (e) {
       this.log(`account ${id}: ensureChrome: ${errText(e)} (flow-mcp will start Chrome itself)`);
     }

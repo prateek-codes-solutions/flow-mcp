@@ -31,6 +31,9 @@ const MIGRATIONS = [
    ALTER TABLE users ADD COLUMN pass TEXT NULL;
    ALTER TABLE users ADD COLUMN admin INTEGER NOT NULL DEFAULT 0;
    CREATE UNIQUE INDEX users_login ON users(login);`,
+  // On the owner's server: friends who have their own container.
+  `CREATE TABLE friends(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, login TEXT NOT NULL, sandbox TEXT NOT NULL UNIQUE,
+     url TEXT NOT NULL, off INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);`,
 ];
 
 export function openDb(file: string): Db {

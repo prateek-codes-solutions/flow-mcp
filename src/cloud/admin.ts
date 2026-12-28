@@ -4,7 +4,7 @@
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { addPerson, createInvite, createUser, disableUser, newPassword } from "./auth.js";
-import { createCodes } from "./codes.js";
+import { createCodes, today } from "./codes.js";
 import { config } from "./config.js";
 import { all, one, openDb, run, type Db, type Row } from "./db.js";
 
@@ -71,6 +71,19 @@ export function admin(db: Db, argv: string[]): string {
       const p = addPerson(db, name);
       return `User ${p.id} (${name}) created.\nID: ${p.login}\nPassword: ${p.password}`;
     }
+    // For friend.sh: the one person of a friend's own container. JSON.
+    case "person new": {
+      if (one(db, "SELECT 1 FROM users")) throw new Usage("This container already has its person.");
+      return JSON.stringify(addPerson(db, rest.join(" ")));
+    }
+    case "person password":
+      return JSON.stringify(newPassword(db, 1));
+    case "person off":
+      return JSON.stringify({ off: disableUser(db, 1) });
+    case "person on":
+      return JSON.stringify({ on: Number(run(db, "UPDATE users SET disabled = 0 WHERE id = 1").changes) === 1 });
+    case "person show":
+      return JSON.stringify({ made: Number(one(db, "SELECT COUNT(*) AS n FROM jobs WHERE status = 'done'")!.n), today: today(db, 1, config.adsPerDay) });
     case "user password":
     case "user admin": {
       const id = userId(db, rest[0]);

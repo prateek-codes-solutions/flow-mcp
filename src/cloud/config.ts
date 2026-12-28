@@ -16,6 +16,10 @@ export interface Config {
   display: string;
   // UGC_CLOUD_KEEPALIVE_CMD: a program and its arguments (split on spaces, no shell), run every 60 s while a job works.
   keepalive: string[] | null;
+  // UGC_CLOUD_ONE_CHROME=1 (small machines): opening one Google account's Chrome closes the others that are not in use.
+  oneChrome: boolean;
+  // UGC_CLOUD_FRIENDS, UGC_CLOUD_FRIENDS_IMAGE: only on the owner's server (see friends.ts). null: friends share this server.
+  friends: { group: string; image: string } | null;
 }
 
 const num = (v: string | undefined, d: number) => (v && Number.isFinite(Number(v)) ? Number(v) : d);
@@ -34,6 +38,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     httpBase: num(env.UGC_CLOUD_HTTP_BASE, 9600),
     display: env.DISPLAY ?? ":99",
     keepalive: env.UGC_CLOUD_KEEPALIVE_CMD?.trim() ? env.UGC_CLOUD_KEEPALIVE_CMD.trim().split(/\s+/) : null,
+    oneChrome: env.UGC_CLOUD_ONE_CHROME === "1",
+    friends: env.UGC_CLOUD_FRIENDS && env.UGC_CLOUD_FRIENDS_IMAGE ? { group: env.UGC_CLOUD_FRIENDS.replace(/\/+$/, ""), image: env.UGC_CLOUD_FRIENDS_IMAGE } : null,
   };
 }
 

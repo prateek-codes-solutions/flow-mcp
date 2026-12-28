@@ -322,7 +322,7 @@ export class Jobs {
       refs: [join(dir, `product${extname(input.productPhoto)}`), join(dir, `model${extname(input.modelPhoto)}`)],
       input,
       worker: (a) => this.d.accounts.worker(a),
-      ready: (a) => this.d.accounts.ready(a),
+      ready: (a) => this.d.accounts.ready(a, ids.filter((x) => x !== a)),
       account: (a, s) => this.d.accounts.update(a, s),
       media: this.d.media,
       progress: (phase, clip, message) => this.progress(id, phase, clip, message),

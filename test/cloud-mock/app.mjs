@@ -316,6 +316,16 @@ const T = {
     S.user = { id: 2, name: "Friend", login: "friend-1111" }; await page.locator("#lgId").fill("x"); await page.locator("#lgPw").fill("good"); await tap("Sign in"); await see("Length and quality");
     await tap("Account"); await see("friend-1111"); assert.equal(await page.getByText("People and passwords").count(), 0); await page.goto(URL0 + "#people"); await see("Length and quality");
   },
+  async friends() {
+    const S = withPhotos(fresh()); account(S, "My Google 1");
+    Object.assign(S, { own: true, user: { id: 1, name: "Owner", login: "owner-1234", admin: true }, people: [{ id: 1, name: "Owner", login: "owner-1234", admin: true, made: 3, today: { used: 1, limit: 2 } }] });
+    await phone(S, { hash: "#people" }); await see("1 of 2 ads today"); await tap("Add a person"); await see("They get their own small container."); await page.locator("#ppName").fill("Rahul"); await shot("own-add");
+    S.failPeople = "Their container could not be made."; await tap("Make ID and password"); await see("Making their container"); await see("Their container could not be made."); S.failPeople = "";
+    await tap("Make ID and password"); await see("k7mq-w3xt-9hdp"); await ctx.grantPermissions(["clipboard-read", "clipboard-write"]); await tap("Copy"); await see("Copied."); assert.match(await page.evaluate(() => navigator.clipboard.readText()), /Open: https:\/\/rahul\.box\.test\r?\nID/);
+    await tap("Close"); await see("Own container, on now"); await shot("own-people"); await tap("Rahul"); await see("Counting their ads"); await see("1 of 2 ads today, 7 in total."); await shot("own-person");
+    S.failPeople = "That did not work."; await tap("Turn off"); await see("That did not work."); S.failPeople = ""; await tap("Turn off"); await see("Turned off");
+    await tap("Rahul"); await shot("own-off"); await tap("Delete for good"); await see("You can't undo this."); await shot("own-delete"); await tap("Keep"); await gone("You can't undo this."); await tap("Rahul"); await tap("Delete for good"); await see("You can't undo this."); await tap("Delete for good"); await gone("You can't undo this."); await gone("Rahul");
+  },
   async edges() {
     const S = withPhotos(fresh()); account(S, "My Google 1");
     await phone(S, { w: 360, h: 640 }); await see("48 credits"); await shot("step1-length"); await setDraft(); await page.reload();

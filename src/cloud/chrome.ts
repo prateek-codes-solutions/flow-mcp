@@ -101,10 +101,18 @@ export function ensureChrome(cfg: ChromeConfig, id: number): Promise<{ cdpPort: 
 }
 
 // Stops a Chrome this process started. A Chrome started by someone else (flow-mcp after a crash) is left alone.
-export function stop(id: number): boolean {
+// Resolves when it has really ended, so the next start never meets its still-open port or profile.
+export async function stop(id: number): Promise<boolean> {
   const child = procs.get(id);
   if (!child) return false;
   procs.delete(id);
+  if (child.exitCode !== null || child.signalCode !== null) return true;
+  const ended = new Promise((r) => child.once("exit", r));
   child.kill();
+  const force = setTimeout(() => child.kill("SIGKILL"), 8000);
+  await ended;
+  clearTimeout(force);
   return true;
 }
+
+export const running = () => [...procs.keys()];

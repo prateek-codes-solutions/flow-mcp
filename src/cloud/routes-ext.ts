@@ -55,6 +55,15 @@ const mine = (accountId: number, userId: number) => {
   return s && !s.closed && s.userId === userId ? s : null;
 };
 
+// One Chrome is about 0.8 GB. On a small machine the others are closed first, unless an ad, a credit reading or a sign-in
+// is using them (done: this ad is finished with those for now). Closing keeps them signed in.
+export const toClose = (open: number[], id: number, done: number[], used: (id: number) => boolean) => open.filter((x) => x !== id && (done.includes(x) || !used(x)));
+async function openChrome(id: number, done: number[] = []): Promise<{ cdpPort: number }> {
+  const { config, accounts } = ready();
+  if (config.oneChrome) for (const x of toClose(chrome.running(), id, done, (a) => accounts.inUse(a) || sessionFor(a)?.closed === false)) await chrome.stop(x);
+  return chrome.ensureChrome(config, id);
+}
+
 export const ext: CloudExt = {
   registerRoutes(r, d) {
     deps = d;
@@ -64,7 +73,7 @@ export const ext: CloudExt = {
       safe(
         forAccount(async (ctx, id) => {
           const size = viewSize(await ctx.body());
-          const { cdpPort } = await chrome.ensureChrome(d.config, id);
+          const { cdpPort } = await openChrome(id);
           const s = await startSession(id, ctx.user.id, cdpPort, size);
           ctx.json(200, { sessionId: s.id });
         }),
@@ -157,5 +166,5 @@ export const ext: CloudExt = {
 
   agyEnv: (userId) => agy.agyEnv(ready().config.home, userId),
   agyStatus: (userId) => agy.agyStatus(ready().config.home, userId),
-  ensureChrome: (accountId) => chrome.ensureChrome(ready().config, accountId),
+  ensureChrome: openChrome,
 };

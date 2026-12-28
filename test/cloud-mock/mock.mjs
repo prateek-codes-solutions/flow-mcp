@@ -124,13 +124,16 @@ export function serve(box, port = 8880) { // box.S is the state; replace it for 
     const live = (job) => send(200, { job, accounts: S.accounts.filter((a) => a.brandId === job.brandId), entitlement: entitlement(S) });
     let r;
     if (p === "/api/logout") return send(200, {}, { "set-cookie": "ugc_s=; Path=/; Max-Age=0" });
-    if ((r = /^\/api\/people(?:\/(\d+)\/(\w+))?$/.exec(p))) {
-      const all = S.people, who = all.find((x) => x.id === Number(r[1]));
-      if (m === "GET") return send(200, { people: all });
+    if ((r = /^\/api\/people(?:\/(f?\d+)(?:\/(\w+))?)?$/.exec(p))) {
+      const all = S.people, who = all.find((x) => String(x.id) === r[1]);
+      if (S.own) await sleep(400);
+      if (S.failPeople) return fail(502, S.failPeople);
+      if (m === "GET") return send(200, who ? { made: 7, today: { used: 1, limit: 2 } } : { people: all, own: !!S.own });
+      if (r[2] === "delete") { S.people = all.filter((x) => x !== who); return send(200, { people: S.people }); }
       if (r[2] === "on" || r[2] === "off") { who.off = r[2] === "off"; return send(200, { people: all }); }
-      const one = who || { id: all.length + 1, name: body().name, login: "rahul-4821", made: 0, today: { used: 0, limit: 2 } };
+      const one = who || { ...(S.own ? { own: true, awake: true, url: "https://rahul.box.test" } : {}), id: S.own ? "f1" : all.length + 1, name: body().name, login: "rahul-4821", made: 0, today: { used: 0, limit: 2 } };
       if (!who) all.push(one);
-      return send(200, { id: one.id, login: one.login, password: "k7mq-w3xt-9hdp", people: all });
+      return send(200, { id: one.id, login: one.login, password: "k7mq-w3xt-9hdp", url: one.url, people: all });
     }
     if (p === "/api/me") return send(200, { user: S.user || { id: 1, name: "Priya" }, brands: S.brands, entitlement: entitlement(S), agy: S.agy });
     if (p === "/api/codes/redeem") { if (body().code.startsWith("BAD")) return fail(400, "That code is not valid."); S.adsLeft += 5; return send(200, { entitlement: entitlement(S) }); }
