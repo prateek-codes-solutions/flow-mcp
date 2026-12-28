@@ -133,10 +133,10 @@ const T = {
     await page.getByAltText("Your model photo").waitFor(); await shot("step2-photos", "Main");
     await tap("Next"); await see("What is the product?"); await tap("Next"); await see("Please type the product name");
     await page.locator("#productName").fill(draft.productName); await page.locator("#productDescription").fill(draft.productDescription);
-    await shot("step3-product", "A5"); await tap("Next"); await see("What should she say?");
+    await shot("step3-product", "A5"); await tap("Next"); await see("What should they say?");
     await page.locator("#speech").fill(draft.speech); await page.locator("#speech").focus(); await shot("step4-say", "A2");
     await page.goBack(); await see("What is the product?"); await tap("Back"); await see("Add two photos"); await tap("Back"); await see("Length and quality");
-    await page.reload(); await page.goto(URL0 + "#step=4"); await see("What should she say?");
+    await page.reload(); await page.goto(URL0 + "#step=4"); await see("What should they say?");
     assert.equal(await page.locator("#speech").inputValue(), draft.speech, "the draft is kept");
   },
 
@@ -198,7 +198,7 @@ const T = {
   // The whole ad: script, edit, rewrite, making with live credits, reload in the middle, ready.
   async ad() {
     const S = withPhotos(fresh()); account(S, "My Google 1");
-    await phone(S); await setDraft(); await page.reload(); await see("48 credits"); await page.goto(URL0 + "#step=4"); await see("What should she say?");
+    await phone(S); await setDraft(); await page.reload(); await see("48 credits"); await page.goto(URL0 + "#step=4"); await see("What should they say?");
     await tap("Write my script"); await see("Writing your script"); await shot("writing");
     await see("Happy with the script?"); await see("First 10 seconds"); await see("Next 6 seconds"); await see("Uses 48 credits and 1 of your 5 ads"); await shot("script", "A7");
     assert.equal(await page.locator("#tabs").isVisible(), false);
@@ -210,7 +210,7 @@ const T = {
     // write it again, and a rewrite that fails
     await tap("Write it again"); await see("Writing a new script"); await see("neend hi nahi aati"); S.rewriteFails = true;
     await tap("Write it again"); await see("Writing a new script"); await see("this is the one you had"); await shot("script-rewrite-failed");
-    await page.goBack(); await see("What should she say?"); await page.goForward(); await see("Happy with the script?");
+    await page.goBack(); await see("What should they say?"); await page.goForward(); await see("Happy with the script?");
     // make it
     S.speed.clip = 4500;
     await tap("Make my ad"); await see("Making your ad"); await see("Now making clip 1 of 2."); await see("1,040 credits left"); await shot("making-1");
@@ -272,7 +272,7 @@ const T = {
   async edges() {
     const S = withPhotos(fresh()); account(S, "My Google 1");
     await phone(S, { w: 360, h: 640 }); await see("48 credits"); await shot("step1-length"); await setDraft(); await page.reload();
-    await tap("Next"); await see("Add two photos"); await shot("step2-photos"); await tap("Next"); await see("What is the product?"); await shot("step3-product"); await tap("Next"); await see("What should she say?"); await shot("step4-say");
+    await tap("Next"); await see("Add two photos"); await shot("step2-photos"); await tap("Next"); await see("What is the product?"); await shot("step3-product"); await tap("Next"); await see("What should they say?"); await shot("step4-say");
     await page.locator("#speech").tap(); await page.setViewportSize({ width: 360, height: 330 }); await pause(200); size = "360x330"; await shot("step4-keyboard"); size = "360x640";
     const t = await page.locator("#speech").boundingBox(), b = await page.locator("#next").boundingBox(); assert.ok(t.y < b.y && b.y + b.height <= 330, "field and button are seen above the keyboard");
     await page.setViewportSize({ width: 360, height: 640 });

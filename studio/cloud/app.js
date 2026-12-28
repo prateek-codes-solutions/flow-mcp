@@ -287,7 +287,7 @@ const PHOTOS = { productPhoto: ["product", "Product"], modelPhoto: ["model", "Mo
 function stepMissing(n) {
   if (n === 2) return uploading.productPhoto || uploading.modelPhoto ? "Please wait until the photo is ready." : !form.productPhoto && !form.modelPhoto ? "Please add both photos." : !form.productPhoto ? "Please add a photo of your product." : !form.modelPhoto ? "Please add a photo of the person." : "";
   if (n === 3) return !form.productName.trim() ? ["productName", "Please type the product name."] : !form.productDescription.trim() ? ["productDescription", "Please write what the product does."] : "";
-  return form.speech.trim() ? "" : ["speech", "Please write what she should say."];
+  return form.speech.trim() ? "" : ["speech", "Please write what they should say."];
 }
 
 const field = (tag, name, label, max, attrs = "") => `<div class="field"><label class="lbl" for="${name}">${label}</label>` +
@@ -301,9 +301,9 @@ function stepView(n) {
   } else if (n === 3) {
     show(screen(stepTop(3), title("What is the product?", "The name, and what is good about it.") +
       field("input", "productName", "Product name", 100, 'autocomplete="off" enterkeyhint="next"') + field("textarea", "productDescription", "What does it do?", 2000) +
-      '<p class="small">Only write things that are true. She will say them in the ad.</p>', nextBtn(3)));
+      '<p class="small">Only write things that are true. They will be said in the ad.</p>', nextBtn(3)));
   } else {
-    show(screen(stepTop(4), title("What should she say?", "Write it in your own words. We turn it into a script.") +
+    show(screen(stepTop(4), title("What should they say?", "Write it in your own words. We turn it into a script.") +
       field("textarea", "speech", "Your message", 1000, 'placeholder="Talk like a friend. Say it helps with stress and better sleep."') +
       `<div class="field" role="radiogroup" aria-labelledby="langL"><span class="lbl" id="langL">Language</span><div class="langs">${["Hinglish", "Hindi", "English"].map((l) => `<label><input type="radio" name="language" value="${l}" ${form.language === l ? "checked" : ""}><span>${l}</span></label>`).join("")}</div></div>`, nextBtn(4, "Write my script")));
   }
