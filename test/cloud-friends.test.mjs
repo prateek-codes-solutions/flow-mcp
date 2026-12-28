@@ -20,6 +20,7 @@ async function azure(url, o = {}) {
   if (u.host === "pass.test") return o.headers["X-IDENTITY-HEADER"] === "hdr" ? answer(200, { access_token: "pass", expires_on: String(Date.now() / 1000 + 3600) }) : answer(400, {});
   if (u.host.endsWith(".box.test")) return answer(az.fail === "health" ? 502 : 200, {});
   assert.equal(o.headers.authorization, "Bearer pass");
+  assert.equal(u.searchParams.get("api-version"), u.pathname.includes("/ports") ? "2026-09-01-preview" : "2026-02-01-preview");
   const [, id, what = ""] = u.pathname.split("/sandboxes")[1].match(/^(?:\/([^/]+))?(?:\/(.+))?$/);
   az.seen.push(`${m} ${what || (id ? "one" : "all")}`);
   const box = az.boxes.get(id);

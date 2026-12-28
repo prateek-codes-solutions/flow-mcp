@@ -6,7 +6,8 @@ import { geminiKey } from "../gemini.js";
 import { all, one, run, type Db, type Row } from "./db.js";
 import { HttpError } from "./types.js";
 
-const API = "2026-09-01-preview";
+// The wake-on-visit setting of a port exists only in the newer version, creating a sandbox only in the older one.
+const api = (path: string) => (path.includes("/ports") ? "2026-09-01-preview" : "2026-02-01-preview");
 const APP = "/data/ugc-cloud-app/deploy/cloud/friend.sh";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -53,7 +54,7 @@ export class Friends {
 
   private async call(method: string, path: string, body?: unknown, query = ""): Promise<Row> {
     const raw = typeof body === "string";
-    const r = await this.http(`${this.cfg.group}/sandboxes${path}?api-version=${API}${query}`, {
+    const r = await this.http(`${this.cfg.group}/sandboxes${path}?api-version=${api(path)}${query}`, {
       method,
       headers: { authorization: `Bearer ${await this.token()}`, "content-type": raw ? "application/octet-stream" : "application/json" },
       ...(body === undefined ? {} : { body: raw ? body : JSON.stringify(body) }),
