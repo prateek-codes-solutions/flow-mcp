@@ -4,7 +4,7 @@
   <application android:label="UGC Ad Maker" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:allowBackup="false">
     <meta-data android:name="asset_statements" android:resource="@string/asset_statements" />
     <activity android:name="com.google.androidbrowserhelper.trusted.LauncherActivity" android:exported="true" android:label="UGC Ad Maker">
-      <meta-data android:name="android.support.customtabs.trusted.DEFAULT_URL" android:resource="@string/url" />
+      <meta-data android:name="android.support.customtabs.trusted.DEFAULT_URL" android:value="@string/url" />
       <meta-data android:name="android.support.customtabs.trusted.STATUS_BAR_COLOR" android:resource="@color/white" />
       <meta-data android:name="android.support.customtabs.trusted.NAVIGATION_BAR_COLOR" android:resource="@color/white" />
       <meta-data android:name="android.support.customtabs.trusted.SCREEN_ORIENTATION" android:value="portrait" />
