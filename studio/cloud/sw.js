@@ -9,9 +9,14 @@ self.addEventListener("install", (e) => {
 });
 
 self.addEventListener("activate", (e) => {
-  e.waitUntil(caches.keys()
-    .then((keys) => Promise.all(keys.filter((k) => k.startsWith("ugc-shell-") && k !== VERSION).map((k) => caches.delete(k))))
-    .then(() => self.clients.claim()));
+  e.waitUntil((async () => {
+    const old = (await caches.keys()).filter((k) => k.startsWith("ugc-shell-") && k !== VERSION);
+    await Promise.all(old.map((k) => caches.delete(k)));
+    await self.clients.claim();
+    // An update: the open app is still the old one, so open it again. What was typed is kept (the draft). Not awaited: the
+    // new page waits for this worker to be active.
+    if (old.length) for (const c of await self.clients.matchAll({ type: "window" })) c.navigate(c.url).catch(() => {});
+  })());
 });
 
 self.addEventListener("fetch", (e) => {

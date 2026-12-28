@@ -360,11 +360,12 @@ async function next(n, btn) {
 }
 
 // ---------- photos ----------
+const preview = {}; // the photo as it is on this phone, until the app is opened again
 function paintPhotos() {
   for (const [f, [, name]] of Object.entries(PHOTOS)) {
     const p = form[f], id = "file-" + f;
     put($(`[data-photo="${f}"]`), `<label class="drop ${p ? "has" : ""}"><input type="file" id="${id}" data-file="${f}" accept="image/*" aria-label="${name} photo">` +
-      (p ? `<img src="${esc(photoOf(p.path))}" alt="Your ${name.toLowerCase()} photo"><span class="tick">${icon("check", 18, 3)}</span>` : uploading[f] ? '<span class="spin"></span><span>Adding…</span>' : `<span class="plus">${icon("plus", 26, 2.6)}</span><span>Add a photo</span>`) +
+      (p ? `<img src="${esc(preview[f] || photoOf(p.path))}" alt="Your ${name.toLowerCase()} photo"><span class="tick">${icon("check", 18, 3)}</span>` : uploading[f] ? '<span class="spin"></span><span>Adding…</span>' : `<span class="plus">${icon("plus", 26, 2.6)}</span><span>Add a photo</span>`) +
       `</label><div class="under"><b>${name}</b>${p ? `<button type="button" class="link" data-pick="${id}" aria-label="Change ${name.toLowerCase()} photo">Change</button>` : ""}</div>`);
   }
   const err = $("#photoErr");
@@ -373,7 +374,12 @@ function paintPhotos() {
 // The upload is gone on the server: ask for the photo again.
 document.addEventListener("error", (e) => {
   const f = e.target.closest?.("[data-photo]")?.dataset.photo;
-  if (f && e.target.tagName === "IMG" && navigator.onLine) { form[f] = null; saveDraft(); paintPhotos(); }
+  const p = form[f];
+  if (!p || e.target.tagName !== "IMG") return;
+  if (preview[f]) { preview[f] = ""; return paintPhotos(); } // this phone can't show the file itself: use the server's copy
+  server("/media/uploads/" + encodeURIComponent(p.path)).then((r) => { // a slow or lost connection is no reason to drop it
+    if (r.status === 404 && form[f] === p) { form[f] = null; saveDraft(); if ($("[data-photo]")) paintPhotos(); }
+  }).catch(() => {});
 }, true);
 
 const isHeic = (f) => /image\/hei[cf]/i.test(f.type) || /\.hei[cf]$/i.test(f.name);
@@ -407,7 +413,9 @@ async function upload(f, file) {
   uploading[f] = true; form[f] = null; paintPhotos();
   try {
     const r = await api("/api/upload?kind=" + PHOTOS[f][0], file);
-    form[f] = { path: r.path, url: r.url }; saveDraft();
+    form[f] = { path: r.path }; saveDraft();
+    if (preview[f]) URL.revokeObjectURL(preview[f]);
+    preview[f] = URL.createObjectURL(file);
     say(PHOTOS[f][1] + " photo added.");
   } catch (e) { fieldErr[f] = e.message; }
   uploading[f] = false; paintPhotos();

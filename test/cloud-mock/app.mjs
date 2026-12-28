@@ -345,6 +345,24 @@ const T = {
       await tap("My ads"); await loads("a.ad video");
     } finally { box.page = null; site.close(); site.closeAllConnections(); }
   },
+  // A new version reaches a phone that has the old one the first time the app is opened, with no second opening.
+  async update() {
+    const build = (n) => { const out = path.join(TMP, "up-" + n + Date.now()); execFileSync(process.execPath, [new URL("../../deploy/cloud/app-page.mjs", import.meta.url).pathname.replace(/^\/(\w:)/, "$1"), out, URL0.slice(0, -1).replace("127.0.0.1", "localhost")]); return out; };
+    let dir = build(1); const next = build(2); // or a folder with a real older version
+    if (process.env.OLD_PAGE) dir = process.env.OLD_PAGE; else fs.writeFileSync(path.join(dir, "sw.js"), fs.readFileSync(path.join(dir, "sw.js"), "utf8").replace(/VERSION = "[^"]*"/, 'VERSION = "ugc-shell-old"'));
+    fs.appendFileSync(path.join(next, "app.js"), "\nwindow.isNew = true;");
+    const kind = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".png": "image/png", ".webmanifest": "application/manifest+json" };
+    const site = http.createServer((q, r) => { const f = path.join(dir, new URL(q.url, "http://x").pathname.replace(/\/$/, "/index.html")); if (!fs.existsSync(f)) return r.writeHead(404).end(); r.writeHead(200, { "content-type": kind[path.extname(f)], "cache-control": "no-cache" }).end(fs.readFileSync(f)); }).listen(PORT + 101);
+    const c = await browser.newContext({ serviceWorkers: "allow" });
+    try {
+      const p = await c.newPage(); p.setDefaultTimeout(12000); const at = "http://127.0.0.1:" + (PORT + 101) + "/";
+      await p.goto(at); await p.evaluate(() => navigator.serviceWorker.ready); await p.reload(); await p.locator("#lgId").waitFor();
+      if (await p.evaluate(() => window.isNew || !navigator.serviceWorker.controller)) throw new Error("the old version is not the one running");
+      let loads = 0; p.on("load", () => loads++);
+      dir = next; await p.reload(); await p.waitForFunction(() => window.isNew); await p.waitForTimeout(1500);
+      if (loads !== 2) throw new Error("opened " + loads + " times, expected 2"); await p.locator("#lgId").waitFor();
+    } finally { await c.close(); site.close(); site.closeAllConnections(); }
+  },
   async edges() {
     const S = withPhotos(fresh()); account(S, "My Google 1");
     await phone(S, { w: 360, h: 640 }); await see("48 credits"); await shot("step1-length"); await setDraft(); await page.reload();
