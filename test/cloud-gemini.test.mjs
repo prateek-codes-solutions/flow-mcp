@@ -60,9 +60,9 @@ test("a line too long to say is asked for again, shorter", async () => {
 
 test("a busy, retired or used-up model hands over to the next one; a bad key stops at once, in plain words", async () => {
   await write([[503, {}], [404, {}], ok(script())]);
-  assert.deepEqual(sent.map((s) => s.body.model), ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]);
+  assert.deepEqual(sent.map((s) => s.body.model), ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]);
   await write([[503, {}], [503, {}], [503, {}], ok(script())]);
-  assert.equal(sent[3].body.model, "gemini-3.8-flash");
+  assert.equal(sent[3].body.model, "gemini-3.5-flash-lite");
   await assert.rejects(write([[429, {}], [503, {}], [429, {}], [429, {}], [503, {}], [429, {}]]), /busy right now/);
   await assert.rejects(write(Array(6).fill([429, {}])), /used up/);
   await assert.rejects(write([[403, { error: { message: "API key AQ.x invalid" } }]]), (e) => /didn't accept/.test(e.message) && !/AQ/.test(e.message));

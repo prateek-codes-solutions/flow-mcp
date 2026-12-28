@@ -13,14 +13,14 @@ const MIME: Record<string, string> = { ".jpg": "image/jpeg", ".jpeg": "image/jpe
 // Google takes 20 MB a request, and base64 adds a third.
 const MAX_PHOTOS = 14 * 1024 * 1024;
 
-// Best first. A busy model (503, common on the free tier), one whose free limit is used up (limits are per model) and one
+// Quickest first (the owner's choice), the bigger ones as backup. A busy model (503, common on the free tier), one whose free limit is used up (limits are per model) and one
 // Google has retired all mean: ask the next. The same model can answer in 5 seconds or in 50, so one that is silent for
 // WAIT_MS gets company: the next is asked as well and the first answer wins.
-const WAIT_MS = Number(process.env.UGC_CLOUD_GEMINI_WAIT_MS ?? 5000);
+const WAIT_MS = Number(process.env.UGC_CLOUD_GEMINI_WAIT_MS ?? 8000);
 // When a model last failed or was too slow. For the next 10 minutes it is asked last.
 export const slow = new Map<string, number>();
 const isSlow = (m: string) => Date.now() - (slow.get(m) ?? 0) < 10 * 60_000;
-const models = () => (process.env.UGC_CLOUD_GEMINI_MODELS ?? "gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite").split(",").map((m) => m.trim());
+const models = () => (process.env.UGC_CLOUD_GEMINI_MODELS ?? "gemini-3.5-flash-lite,gemini-3.6-flash,gemini-3.8-flash").split(",").map((m) => m.trim());
 
 export const geminiScripts = () => process.env.UGC_CLOUD_SCRIPTS === "gemini";
 
