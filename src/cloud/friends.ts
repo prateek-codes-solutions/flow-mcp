@@ -124,7 +124,7 @@ export class Friends {
               egressPolicy: { defaultAction: "Allow", trafficInspection: "None" },
               entrypoint: [APP, "boot"],
               labels: { app: "ugc-friend" },
-              lifecycle: { autoSuspendPolicy: { enabled: true, interval: 300, mode: "Memory" }, autoDeletePolicy: { enabled: false } },
+              lifecycle: { autoSuspendPolicy: { enabled: true, interval: 180, mode: "Memory" }, autoDeletePolicy: { enabled: false } },
               resources: { cpu: "1000m", memory: "2048Mi", disk: "20480Mi" },
               sourcesRef: { diskImage: { id: this.cfg.image, isPublic: false } },
             })

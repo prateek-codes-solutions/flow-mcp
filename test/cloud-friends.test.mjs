@@ -64,6 +64,7 @@ test("adding a friend makes a private container for them; off, on, password, del
   assert.deepEqual(box.did, ["setup", `https://${box.id}.box.test`, name, "https://app.test"]);
   assert.equal(box.egressPolicy.trafficInspection, "None");
   assert.equal(box.port.activationMode, "OnDemand");
+  assert.deepEqual(box.lifecycle, { autoSuspendPolicy: { enabled: true, interval: 180, mode: "Memory" }, autoDeletePolicy: { enabled: false } });
   assert.deepEqual(box.sourcesRef, { diskImage: { id: "img-1", isPublic: false } });
   assert.deepEqual(box.file, ["/root/gemini-key", "test-gemini-key-123456789"]);
   assert.equal(app.db.prepare("SELECT COUNT(*) AS n FROM users").get().n, 1, "they are not a user of the owner's container");
