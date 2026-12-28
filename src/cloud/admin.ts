@@ -3,7 +3,7 @@
 //   node dist/cloud/admin.js <command>     (see usage below)
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createInvite, createUser, disableUser } from "./auth.js";
+import { addPerson, createInvite, createUser, disableUser, newPassword } from "./auth.js";
 import { createCodes } from "./codes.js";
 import { config } from "./config.js";
 import { all, one, openDb, run, type Db, type Row } from "./db.js";
@@ -11,6 +11,9 @@ import { all, one, openDb, run, type Db, type Row } from "./db.js";
 const USAGE = `Usage: node dist/cloud/admin.js <command>
   user add <name>              create a user and print a one-time invite link (valid 7 days)
   user list
+  user new <name>              create someone with an ID, a password and their own brand
+  user password <id>           a new password for them (signs them out)
+  user admin <id>              let them use the owner's page; prints a new password
   user disable <id>
   user invite <id>             print a new invite link for an existing user
   brand add <name>
@@ -61,6 +64,19 @@ export function admin(db: Db, argv: string[]): string {
       if (!name) throw new Usage("Give the user a name.");
       const id = createUser(db, name);
       return `User ${id} (${name}) created. Send them this link (valid 7 days, works once):\n${invite(db, id)}`;
+    }
+    case "user new": {
+      const name = rest.join(" ").trim();
+      if (!name) throw new Usage("Give the user a name.");
+      const p = addPerson(db, name);
+      return `User ${p.id} (${name}) created.\nID: ${p.login}\nPassword: ${p.password}`;
+    }
+    case "user password":
+    case "user admin": {
+      const id = userId(db, rest[0]);
+      if (cmd === "admin") run(db, "UPDATE users SET admin = 1 WHERE id = ?", id);
+      const p = newPassword(db, id);
+      return `ID: ${p.login}\nPassword: ${p.password}`;
     }
     case "user list":
       return table(

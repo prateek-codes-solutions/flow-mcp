@@ -296,10 +296,26 @@ const T = {
     await tap("Sign in"); await googlePassword(); await tap(/Type my password/); await page.locator(".gs-field").tap(); await page.keyboard.type("x"); await page.keyboard.press("Enter");
     await see("You're signed in"); await tap("Go to Account"); await gone("You're signed in"); await see("1,050 credits");
     const B = fresh({ brands: [{ id: 1, name: "Ancient Remedy" }, { id: 2, name: "Glow Naturals" }], until: Date.now() + 15 * 864e5 }); account(B, "My Google 1"); account(B, "Glow Gmail", { brandId: 2 });
-    await phone(B, { hash: "#accounts", w: 360, h: 640 }); await see("Unlimited"); await page.getByText("Glow Naturals").tap(); await see("Glow Gmail"); await shot("account-brands");
+    await phone(B, { hash: "#accounts", w: 360, h: 640 }); await see("Your plan ends"); await page.getByText("Glow Naturals").tap(); await see("Glow Gmail"); await shot("account-brands");
   },
 
   // Keyboard, offline and back, a used invite, no invite, wide screens.
+  async people() {
+    const S = withPhotos(fresh()); account(S, "My Google 1");
+    Object.assign(S, { until: Date.UTC(9999, 0, 1), adsLeft: 0, limit: 2, used: 1, user: { id: 1, name: "Owner", login: "owner-1234", admin: true }, people: [{ id: 1, name: "Owner", login: "owner-1234", admin: true, made: 3, today: { used: 1, limit: 2 } }] });
+    await phone(S, { invited: false }); await tap("Sign in"); await see("Please type your ID and password.");
+    await page.getByLabel("ID", { exact: true }).fill("owner-1234"); await page.getByLabel("Password", { exact: true }).fill("bad"); await tap("Sign in"); await see("That ID or password is not right."); await shot("login-wrong");
+    await tap("Show password"); await page.getByLabel("Password", { exact: true }).fill("good"); await page.keyboard.press("Enter"); await see("Length and quality");
+    await tap("Account"); await see("You can make 2 ads a day"); assert.equal(await page.getByText("Add a code").count(), 0); assert.equal(await page.getByText("9999").count(), 0); await page.evaluate(() => scrollTo(0, 9999)); await shot("account-owner");
+    await tap("People and passwords"); await see("1 of 2 ads today"); await shot("people");
+    await tap("Add a person"); await tap("Make ID and password"); await see("Please type a name."); await page.locator("#ppName").fill("Rahul <b>"); await tap("Make ID and password"); await see("k7mq-w3xt-9hdp"); await shot("credentials");
+    await ctx.grantPermissions(["clipboard-read", "clipboard-write"]); await tap("Copy"); await see("Copied."); assert.match(await page.evaluate(() => navigator.clipboard.readText().then((x) => x.replaceAll("\r", ""))), /Open: http.+\nID: rahul-4821\nPassword: k7mq-w3xt-9hdp/);
+    await tap("Close"); await gone("k7mq"); assert.equal(await page.getByText("k7mq").count(), 0); await tap("Rahul <b>"); await see("ID: rahul-4821"); await shot("person"); await tap("Turn off"); await see("Turned off"); await tap("Rahul <b>"); await tap("Turn on again"); await gone("Turned off");
+    await tap("Rahul <b>"); await tap("Make a new password"); await see("The password is shown only now."); await tap("Close"); await gone("shown only now");
+    await tap("Back"); await tap("Sign out"); await see("You need your ID and password to come back."); await page.locator("#sheet").getByRole("button", { name: "Sign out" }).tap(); await see("Use the ID and password you were given.");
+    S.user = { id: 2, name: "Friend", login: "friend-1111" }; await page.locator("#lgId").fill("x"); await page.locator("#lgPw").fill("good"); await tap("Sign in"); await see("Length and quality");
+    await tap("Account"); await see("friend-1111"); assert.equal(await page.getByText("People and passwords").count(), 0); await page.goto(URL0 + "#people"); await see("Length and quality");
+  },
   async edges() {
     const S = withPhotos(fresh()); account(S, "My Google 1");
     await phone(S, { w: 360, h: 640 }); await see("48 credits"); await shot("step1-length"); await setDraft(); await page.reload();
@@ -316,7 +332,7 @@ const T = {
     await page.goto(URL0 + "#job=" + j.id); await see("My Google 1 needs sign-in"); assert.equal(await page.getByRole("button", { name: "Make my ad" }).isDisabled(), true); await shot("script-signed-out");
     await tap("Sign in to Google"); await see("What is your Gmail?"); await tap("Close"); await gone("What is your Gmail?");
     await page.goto(URL0 + "#job=nope"); await see("We couldn't find that ad");
-    await phone(fresh(), { invited: false }); await see("You need an invite link"); await shot("no-invite");
+    await phone(fresh(), { invited: false }); await see("Use the ID and password you were given."); await shot("signed-out");
     await phone(fresh(), { invited: false, hash: "#invite=used" }); await tap("Start"); await see("not valid any more");
     const D = withPhotos(fresh()); account(D, "My Google 1"); await phone(D, { w: 1280, h: 800 }); await see("48 credits"); await shot("desktop"); await tap("Account"); await tap("Add a code"); await see("Codes give you more ads"); await shot("desktop-sheet");
   },

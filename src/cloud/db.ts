@@ -26,6 +26,11 @@ const MIGRATIONS = [
   // When the ad was started (confirmed); NULL when it never was, or ended with nothing spent. This is what the daily limit counts.
   `ALTER TABLE jobs ADD COLUMN confirmed INTEGER NULL;
    UPDATE jobs SET confirmed = created WHERE status = 'done' OR credits_used > 0 OR charged = 1;`,
+  // An ID and password made by the owner, and who may make them. pass is "salt:scrypt", never the password.
+  `ALTER TABLE users ADD COLUMN login TEXT NULL;
+   ALTER TABLE users ADD COLUMN pass TEXT NULL;
+   ALTER TABLE users ADD COLUMN admin INTEGER NOT NULL DEFAULT 0;
+   CREATE UNIQUE INDEX users_login ON users(login);`,
 ];
 
 export function openDb(file: string): Db {

@@ -10,11 +10,11 @@ import { fileURLToPath } from "node:url";
 import { inside, readBody, sendFile } from "../server.js";
 import { errText, levels, probe, runAgy, type Log, type Media } from "../ugc-pipeline.js";
 import { Accounts, type MakeWorker } from "./accounts.js";
-import { RateLimit, SESSION_MS, acceptInvite, clientIp, cookieHeader, endSession, ownsBrand, readCookie, sessionUser, userBrands } from "./auth.js";
+import { addPerson, disableUser, newPassword, signInWith, RateLimit, SESSION_MS, acceptInvite, clientIp, cookieHeader, endSession, ownsBrand, readCookie, sessionUser, userBrands } from "./auth.js";
 import { entitlement, redeem, today } from "./codes.js";
 import { config as defaultConfig, type Config } from "./config.js";
 import { geminiScripts, geminiWrite } from "./gemini-script.js";
-import { openDb, type Db } from "./db.js";
+import { all, one, openDb, run, type Db } from "./db.js";
 import { JOB_ID, Jobs, UPLOAD_ID, type CloudAgy } from "./jobs.js";
 import { HttpError, type CloudExt, type Handler, type HandlerCtx, type User } from "./types.js";
 
@@ -143,6 +143,46 @@ export async function createApp(o: AppOptions = {}): Promise<App> {
       log(`agyStatus: ${errText(e)}`);
     }
     json(200, { user, brands: userBrands(db, user.id), entitlement: rights(user), agy });
+  });
+  // ---------- the owner's page: people, their IDs and passwords ----------
+  const admin = (method: string, path: RegExp, h: Handler) =>
+    add(method, path, (ctx) => {
+      if (!ctx.user.admin) throw new HttpError(404, "Not found.");
+      return h(ctx);
+    });
+  const personOf = (raw: string) => {
+    const p = one(db, "SELECT id, name, login, admin, disabled FROM users WHERE id = ?", Number(raw));
+    if (!p) throw new HttpError(404, "That person was not found.");
+    return p;
+  };
+  const people = () =>
+    all(db, "SELECT u.*, (SELECT COUNT(*) FROM jobs j WHERE j.user_id = u.id AND j.status = 'done') AS made FROM users u ORDER BY u.id").map((u) => ({
+      id: Number(u.id),
+      name: String(u.name),
+      login: u.login ?? null,
+      admin: Boolean(u.admin),
+      off: Boolean(u.disabled),
+      made: Number(u.made),
+      today: today(db, Number(u.id), config.adsPerDay),
+    }));
+  admin("GET", /^\/api\/people$/, ({ json }) => json(200, { people: people() }));
+  admin("POST", /^\/api\/people$/, async ({ body, json }) => {
+    const { name } = await body();
+    if (typeof name !== "string" || !name.trim() || name.trim().length > 40) throw new HttpError(400, "Please type a name (at most 40 letters).");
+    const made = addPerson(db, name.trim());
+    log(`user ${made.id} added on the owner's page`);
+    json(200, { ...made, people: people() });
+  });
+  admin("POST", /^\/api\/people\/(\d+)\/password$/, ({ req, user, params, json }) => {
+    const id = Number(personOf(params[0]).id);
+    json(200, { ...newPassword(db, id, id === user.id ? readCookie(req) : null), people: people() });
+  });
+  admin("POST", /^\/api\/people\/(\d+)\/(on|off)$/, ({ user, params, json }) => {
+    const id = Number(personOf(params[0]).id);
+    if (id === user.id) throw new HttpError(400, "You can't turn yourself off.");
+    if (params[1] === "off") disableUser(db, id);
+    else run(db, "UPDATE users SET disabled = 0 WHERE id = ?", id);
+    json(200, { people: people() });
   });
   add("POST", /^\/api\/codes\/redeem$/, async ({ req, user, body, json }) => {
     if (!limits.hit(`redeem-user:${user.id}`, 5, 60_000) || !limits.hit(`redeem-ip:${clientIp(req)}`, 20, 86_400_000))
@@ -275,8 +315,20 @@ export async function createApp(o: AppOptions = {}): Promise<App> {
       return json(res, 200, { user: ok.user });
     }
 
+    if (method === "POST" && path === "/api/login") {
+      const { login, password } = await readJson(req);
+      if (typeof login !== "string" || typeof password !== "string" || !login.trim() || !password || login.length > 60 || password.length > 100) throw new HttpError(400, "Please type your ID and password.");
+      if (!limits.hit(`login-ip:${clientIp(req)}`, 30, 15 * 60_000) || !limits.hit(`login-id:${login.trim().toLowerCase()}`, 10, 15 * 60_000)) throw new HttpError(429, "Too many tries. Wait 15 minutes and try again.");
+      const ok = signInWith(db, login, password);
+      if (ok === "wrong") throw new HttpError(400, "That ID or password is not right. Please check both.");
+      if (ok === "off") throw new HttpError(403, "This ID is turned off. Ask the person who gave it to you.");
+      log(`user ${ok.userId} signed in`);
+      res.setHeader("set-cookie", cookieHeader(req, ok.session, SESSION_MS));
+      return json(res, 200, {});
+    }
+
     const user = sessionUser(db, readCookie(req));
-    if (!user) return json(res, 401, { error: "You are signed out. Open your invite link again, or ask for a new one." });
+    if (!user) return json(res, 401, { error: "You are signed out. Please sign in again." });
     for (const r of routes) {
       if (r.method !== method) continue;
       const m = path.match(r.path);

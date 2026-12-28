@@ -119,10 +119,20 @@ export function serve(box, port = 8880) { // box.S is the state; replace it for 
     S.requests.push(`${m} ${p}`);
     if (m !== "GET" && req.headers["x-ugc"] !== "1") return fail(403, "Blocked.");
     if (p === "/api/invite/accept") return body().token === "used" ? fail(400, "This invite link is not valid any more. Ask for a new one.") : send(200, {}, { "set-cookie": "ugc_s=mock; Path=/" });
+    if (p === "/api/login") return body().password === "good" ? send(200, {}, { "set-cookie": "ugc_s=mock; Path=/" }) : fail(400, "That ID or password is not right. Please check both.");
     if (!/ugc_s=mock/.test(req.headers.cookie || "")) return fail(401, "You are signed out. Open your invite link again.");
     const live = (job) => send(200, { job, accounts: S.accounts.filter((a) => a.brandId === job.brandId), entitlement: entitlement(S) });
     let r;
-    if (p === "/api/me") return send(200, { user: { id: 1, name: "Priya" }, brands: S.brands, entitlement: entitlement(S), agy: S.agy });
+    if (p === "/api/logout") return send(200, {}, { "set-cookie": "ugc_s=; Path=/; Max-Age=0" });
+    if ((r = /^\/api\/people(?:\/(\d+)\/(\w+))?$/.exec(p))) {
+      const all = S.people, who = all.find((x) => x.id === Number(r[1]));
+      if (m === "GET") return send(200, { people: all });
+      if (r[2] === "on" || r[2] === "off") { who.off = r[2] === "off"; return send(200, { people: all }); }
+      const one = who || { id: all.length + 1, name: body().name, login: "rahul-4821", made: 0, today: { used: 0, limit: 2 } };
+      if (!who) all.push(one);
+      return send(200, { id: one.id, login: one.login, password: "k7mq-w3xt-9hdp", people: all });
+    }
+    if (p === "/api/me") return send(200, { user: S.user || { id: 1, name: "Priya" }, brands: S.brands, entitlement: entitlement(S), agy: S.agy });
     if (p === "/api/codes/redeem") { if (body().code.startsWith("BAD")) return fail(400, "That code is not valid."); S.adsLeft += 5; return send(200, { entitlement: entitlement(S) }); }
     if ((r = /^\/api\/brands\/(\d+)\/accounts$/.exec(p))) return m === "POST" ? send(200, { account: account(S, body().label, { brandId: Number(r[1]), signedIn: false, credits: null }) }) : send(200, { accounts: S.accounts.filter((a) => a.brandId === Number(r[1])) });
     if ((r = /^\/api\/accounts\/(\d+)(\/\w+)?$/.exec(p))) {

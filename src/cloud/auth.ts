@@ -1,5 +1,5 @@
 // UGC Ad Maker Cloud: invites, sessions, the CSRF header and in-memory rate limits. Only sha256 of a token is stored.
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { all, one, run, tx, type Db } from "./db.js";
 import type { User } from "./types.js";
@@ -22,6 +22,64 @@ export function createInvite(db: Db, userId: number): string {
   return token;
 }
 
+function openSession(db: Db, userId: number): string {
+  const session = newToken(), now = Date.now();
+  run(db, "INSERT INTO sessions(token_hash, user_id, created, expires) VALUES (?, ?, ?, ?)", sha256(session), userId, now, now + SESSION_MS);
+  return session;
+}
+
+// ---------- ID and password, made by the owner ----------
+const LETTERS = "abcdefghjkmnpqrstuvwxyz23456789"; // no look-alikes: i l o 0 1
+const pick = (n: number) => Array.from({ length: n }, () => LETTERS[randomInt(LETTERS.length)]).join("");
+// Capitals, spaces and dashes never matter, so a password read out or typed from a message still works.
+const plainPassword = (s: string) => s.toLowerCase().replace(/[\s-]+/g, "");
+const hashPassword = (password: string, salt: string) => scryptSync(plainPassword(password), salt, 32);
+
+export interface Credentials {
+  login: string;
+  password: string;
+}
+
+// A new password for this user (and an ID, the first time). Signs them out everywhere, except the session named in keep.
+export function newPassword(db: Db, userId: number, keep: string | null = null): Credentials {
+  const password = [pick(4), pick(4), pick(4)].join("-"), salt = randomBytes(16).toString("hex");
+  const pass = `${salt}:${hashPassword(password, salt).toString("hex")}`;
+  return tx(db, () => {
+    const u = one(db, "SELECT name, login FROM users WHERE id = ?", userId)!;
+    let login = u.login as string | null;
+    while (!login) {
+      const base = String(u.name).normalize("NFKD").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12) || "friend";
+      const tryIt = `${base}-${randomInt(1000, 10_000)}`;
+      if (!one(db, "SELECT 1 FROM users WHERE login = ?", tryIt)) login = tryIt;
+    }
+    run(db, "UPDATE users SET login = ?, pass = ? WHERE id = ?", login, pass, userId);
+    run(db, "DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?", userId, keep ? sha256(keep) : "");
+    return { login, password };
+  });
+}
+
+const NOBODY = "00".repeat(16); // an unknown ID takes as long as a wrong password
+export function signInWith(db: Db, login: string, password: string): { session: string; userId: number } | "wrong" | "off" {
+  const u = one(db, "SELECT id, pass, disabled FROM users WHERE login = ? AND pass IS NOT NULL", login.trim().toLowerCase());
+  const [salt, hash] = u ? String(u.pass).split(":") : [NOBODY, NOBODY + NOBODY];
+  if (!timingSafeEqual(hashPassword(password, salt), Buffer.from(hash, "hex")) || !u) return "wrong";
+  return u.disabled ? "off" : { session: openSession(db, Number(u.id)), userId: Number(u.id) };
+}
+
+// Someone new, with their own brand: a brand owns Google accounts, so sharing one would share the accounts too.
+// They have no total to use up; the daily limit is what counts.
+export const NO_END = Date.UTC(9999, 0, 1);
+export function addPerson(db: Db, name: string): Credentials & { id: number } {
+  const id = tx(db, () => {
+    const user = createUser(db, name);
+    const brand = Number(run(db, "INSERT INTO brands(name, created) VALUES (?, ?)", `${name} (${user})`, Date.now()).lastInsertRowid);
+    run(db, "INSERT INTO user_brands(user_id, brand_id) VALUES (?, ?)", user, brand);
+    run(db, "INSERT INTO entitlements(user_id, until) VALUES (?, ?)", user, NO_END);
+    return user;
+  });
+  return { id, ...newPassword(db, id) };
+}
+
 // Uses the invite up and opens a session. null when the token is unknown, used, expired, or the user is disabled.
 export function acceptInvite(db: Db, token: string): { session: string; user: User } | null {
   if (typeof token !== "string" || token.length < 20 || token.length > 200) return null;
@@ -30,16 +88,14 @@ export function acceptInvite(db: Db, token: string): { session: string; user: Us
     const inv = one(db, "SELECT i.user_id, u.name FROM invites i JOIN users u ON u.id = i.user_id WHERE i.token_hash = ? AND i.used = 0 AND i.expires > ? AND u.disabled = 0", sha256(token), now);
     if (!inv) return null;
     run(db, "UPDATE invites SET used = 1 WHERE token_hash = ?", sha256(token));
-    const session = newToken();
-    run(db, "INSERT INTO sessions(token_hash, user_id, created, expires) VALUES (?, ?, ?, ?)", sha256(session), inv.user_id, now, now + SESSION_MS);
-    return { session, user: { id: Number(inv.user_id), name: String(inv.name) } };
+    return { session: openSession(db, Number(inv.user_id)), user: { id: Number(inv.user_id), name: String(inv.name) } };
   });
 }
 
 export function sessionUser(db: Db, token: string | null): User | null {
   if (!token) return null;
-  const r = one(db, "SELECT u.id, u.name FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires > ? AND u.disabled = 0", sha256(token), Date.now());
-  return r ? { id: Number(r.id), name: String(r.name) } : null;
+  const r = one(db, "SELECT u.id, u.name, u.login, u.admin FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires > ? AND u.disabled = 0", sha256(token), Date.now());
+  return r ? { id: Number(r.id), name: String(r.name), ...(r.login ? { login: String(r.login) } : {}), ...(r.admin ? { admin: true as const } : {}) } : null;
 }
 
 export const endSession = (db: Db, token: string | null) => token && run(db, "DELETE FROM sessions WHERE token_hash = ?", sha256(token));

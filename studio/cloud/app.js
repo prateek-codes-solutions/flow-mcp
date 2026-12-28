@@ -1,6 +1,6 @@
 // UGC Ad Maker Cloud: the phone app. One question at a time. Contract: docs/cloud-plan.md.
 // Screens (the part after #): home = step 1, step=2..4, job=ID (script check, making, ready), history, accounts, account=ID,
-// invite=TOKEN. Sheets and the Google sign-in are one <dialog> with its own history entry, so phone Back closes them.
+// people (the owner's page), invite=TOKEN. Sheets and the Google sign-in are one <dialog> with its own history entry, so phone Back closes them.
 const TYPES = ["image/jpeg", "image/png", "image/webp"];
 const MAX_BYTES = 20 * 1024 * 1024;
 const DRAFT = "ugc-cloud-draft", BRAND = "ugc-cloud-brand", TIP = "ugc-cloud-ios-tip";
@@ -36,7 +36,7 @@ async function api(path, body, method) {
   offline(false);
   let data = {};
   try { data = await r.json(); } catch {}
-  if (r.status === 401 && path !== "/api/invite/accept") { me = null; inviteNeeded(); throw Object.assign(new Error(data.error || "Please open your invite link again."), { status: 401 }); }
+  if (r.status === 401 && path !== "/api/invite/accept") { me = null; signedOut(); throw Object.assign(new Error(data.error || "Please sign in again."), { status: 401 }); }
   if (!r.ok) throw Object.assign(new Error(data.error || "Something went wrong. Please try again."), { status: r.status });
   return data;
 }
@@ -70,6 +70,7 @@ const day = (ms) => new Date(ms).toLocaleDateString("en-GB", { day: "numeric", m
 const dayWord = (ms) => { const n = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 864e5); return n === 0 ? "Today" : n === 1 ? "Yesterday" : day(ms); };
 const plural = (n, w) => `${n.toLocaleString("en-US")} ${w}${n === 1 ? "" : "s"}`;
 const unlimited = () => me.entitlement.until > Date.now();
+const noEnd = () => me.entitlement.until > Date.now() + 3650 * 864e5; // only the daily limit counts
 const brand = () => me && (me.brands.find((b) => b.id === Number(localStorage.getItem(BRAND))) || me.brands[0]);
 const signedIn = () => (accounts || []).filter((a) => a.signedIn);
 const need = () => (form.length === 32 ? 2 : 1);
@@ -114,7 +115,7 @@ const swap = (hash) => { history.replaceState({ i: pos ?? 0 }, "", hash); return
 function back(fallback) { if (pos > 0) history.back(); else swap(fallback); }
 
 function chrome(k) {
-  const tab = k === "account" ? "accounts" : k, on = !!me && ["home", "history", "accounts"].includes(tab);
+  const tab = k === "account" || k === "people" ? "accounts" : k, on = !!me && ["home", "history", "accounts"].includes(tab);
   $("#tabs").hidden = !on;
   document.body.classList.toggle("notabs", !on);
   document.querySelectorAll("[data-tab]").forEach((a) => { if (a.dataset.tab === tab) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
@@ -147,6 +148,7 @@ async function go() {
       else if (k === "history") historyView();
       else if (k === "accounts") accountsView();
       else if (k === "account") accountView();
+      else if (k === "people" && me.user.admin) peopleView();
       else homeView();
     }
     if (!first) view.focus({ preventScroll: true });
@@ -156,7 +158,7 @@ async function go() {
   }
 }
 
-const paint = () => ({ home: paintHome, history: paintHistory, accounts: paintAccounts, account: paintAccount }[route().k] || (() => {}))();
+const paint = () => ({ home: paintHome, history: paintHistory, accounts: paintAccounts, account: paintAccount, people: paintPeople }[route().k] || (() => {}))();
 
 // ---------- live numbers ----------
 // While an ad is being made: ask every 3 s (5 s on Account). Its answer carries the credits and the ads left.
@@ -166,7 +168,7 @@ const working = (j) => j.status === "active" && j.phase !== "confirm";
 async function refresh() { // a screen was opened, or the phone came back to the app
   const mine = visit, { k } = route();
   if (k === "job") return tick();
-  await Promise.allSettled([loadMe(), loadAccounts(), loadJobs()]);
+  await Promise.allSettled([loadMe(), loadAccounts(), loadJobs(), ...(k === "people" ? [loadPeople()] : [])]);
   if (mine !== visit || !me) return;
   paint();
   timer = setTimeout(tick, 3000);
@@ -213,11 +215,24 @@ function welcome(token) {
     '<p class="err" id="inviteErr" role="alert"></p>' + act("accept", "Start", "primary")));
   view.dataset.token = token;
 }
-function inviteNeeded() {
+function signedOut() {
   clearTimeout(timer);
+  visit++; // whatever the old screen still waits for must not draw over this one
   chrome("");
   if (up) endSheet();
-  show(message("You need an invite link", "Ask the person who sent you this app for your link. Then open it on this phone."));
+  if ($("#login")) return;
+  show(`<form id="login">${screen("", `<div class="center"><span class="logo" aria-hidden="true">${playIcon(40)}</span>${title("Sign in", "Use the ID and password you were given.")}</div>
+    <div class="field"><label class="lbl" for="lgId">ID</label><input type="text" id="lgId" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="60"></div>
+    <div class="field"><label class="lbl" for="lgPw">Password</label><input type="password" id="lgPw" autocomplete="current-password" maxlength="100"><button type="button" class="link" data-act="showPw">Show password</button></div>`,
+    '<p class="err" id="lgErr" role="alert"></p><button class="btn primary">Sign in</button>')}</form>`);
+  $("#login").onsubmit = async (e) => {
+    e.preventDefault();
+    const login = $("#lgId").value.trim(), password = $("#lgPw").value, btn = $("#login .btn.primary");
+    if (!login || !password) { $("#lgErr").textContent = "Please type your ID and password."; return $(login ? "#lgPw" : "#lgId").focus(); }
+    btn.disabled = true;
+    try { await api("/api/login", { login, password }); me = accounts = jobs = people = null; swap("#home"); }
+    catch (err) { $("#lgErr").textContent = err.message; btn.disabled = false; }
+  };
 }
 
 // ---------- step 1: length and quality, and everything an ad needs before the questions start ----------
@@ -588,7 +603,7 @@ const SIGNED = `<span class="signed">${icon("check", 17, 2.8)}Signed in</span>`;
 const creditText = (a) => (a.credits != null ? plural(a.credits, "credit") : Date.now() < creditsUntil ? "Reading credits…" : "");
 
 function accountsView() {
-  show(screen("<header class=\"bigtop\"><h1>Account</h1></header>", '<div id="ads"></div><section><h2>Google accounts</h2><div class="box" id="accts"></div><p class="err" id="acctErr" role="alert"></p><p class="small">Your videos are made with these. A 32-second ad needs two.</p></section><div id="writer"></div><div id="brands"></div>', "", "tabbed"));
+  show(screen("<header class=\"bigtop\"><h1>Account</h1></header>", '<div id="ads"></div><section><h2>Google accounts</h2><div class="box" id="accts"></div><p class="err" id="acctErr" role="alert"></p><p class="small">Your videos are made with these. A 32-second ad needs two.</p></section><div id="writer"></div><div id="brands"></div><div id="mine"></div>', "", "tabbed"));
   paintAccounts();
 }
 
@@ -598,12 +613,48 @@ function paintAccounts() {
   // One big number: what can be made today. The total left comes under it, in words, so the two never look like a conflict.
   const total = unlimited() ? null : e.adsLeft, daily = t && t.limit != null && total !== 0;
   const big = daily ? Math.min(t.left, total ?? t.left) : total, ads = big === 1 ? "ad" : "ads";
-  const under = !daily ? "" : (t.left ? "" : "You can make more tomorrow.<br>") + (total == null ? "Your plan ends " + day(e.until) : plural(total, "ad") + " left in total");
-  put($("#ads"), `<div class="blue"><span><b class="${big == null ? "word" : ""}">${big ?? "Unlimited"}</b><span>${big == null ? "ads until " + day(e.until) : ads + (daily ? " left today" : " left")}</span>${under ? `<small>${under}</small>` : ""}</span>${act("redeem", "Add a code")}</div>`);
+  const under = !daily ? "" : (t.left ? "" : "You can make more tomorrow.<br>") + (total == null ? (noEnd() ? (t.left ? `You can make ${plural(t.limit, "ad")} a day` : "") : "Your plan ends " + day(e.until)) : plural(total, "ad") + " left in total");
+  put($("#ads"), `<div class="blue"><span><b class="${big == null ? "word" : ""}">${big ?? "Unlimited"}</b><span>${big == null ? (noEnd() ? "ads" : "ads until " + day(e.until)) : ads + (daily ? " left today" : " left")}</span>${under ? `<small>${under}</small>` : ""}</span>${noEnd() ? "" : act("redeem", "Add a code")}</div>`);
+  put($("#mine"), !me.user.login ? "" : `<section><h2>This app</h2><div class="box">${me.user.admin ? `<a class="line" href="#people"><span class="t">People and passwords</span>${icon("next", 18)}</a>` : ""}<button type="button" class="line" data-act="askOut"><span class="t">Sign out<small>${esc(me.user.login)}</small></span></button></div></section>`);
   put($("#accts"), !accounts ? `<p class="small pad">Loading…</p>` : accounts.map((a) => `<div class="line acct"><a class="who" href="#account=${a.id}"><span class="face">${icon("user")}</span><span class="t"><b>${esc(a.label)}</b><small>${a.busy ? "Making an ad now" : a.signedIn ? SIGNED : '<span class="warn">Needs sign-in</span>'}${a.signedIn && creditText(a) ? `<span>${creditText(a)}</span>` : ""}</small></span>${a.signedIn ? icon("next", 20) : ""}</a>${a.signedIn ? "" : `<button type="button" class="btn small primary" data-signin="${a.id}" id="si${a.id}">Sign in</button>`}</div>`).join("") +
     `<button type="button" class="line add" data-act="addAcct"><span class="face none">${icon("plus", 24, 2.6)}</span>Add another account</button>`);
   put($("#writer"), me.agy.shared ? "" : `<section><h2>Script writer</h2><div class="box"><div class="line acct"><span class="who"><span class="t"><b>Writes your scripts</b><small>${me.agy.signedIn ? SIGNED : '<span class="warn">Needs sign-in</span>'}</small></span></span>${act("agy", me.agy.signedIn ? "Sign in again" : "Sign in", me.agy.signedIn ? "small" : "small primary")}</div></div></section>`);
   put($("#brands"), me.brands.length < 2 ? "" : `<section role="radiogroup" aria-labelledby="brL"><h2 id="brL">Brand</h2><div class="box">${me.brands.map((b) => `<label class="line brand"><input type="radio" name="brand" value="${b.id}" ${b.id === brand().id ? "checked" : ""}><span class="t">${esc(b.name)}</span>${icon("check", 22, 2.6)}</label>`).join("")}</div></section>`);
+}
+
+// ---------- the owner's page: people, their IDs and passwords ----------
+let people = null;
+const loadPeople = async () => { people = (await api("/api/people")).people; };
+function peopleView() {
+  show(screen(`<header class="plaintop">${backBtn}<h1>People</h1></header>`, '<p class="small">Everyone signs in with the ID and password you make here.</p><div class="box" id="people"></div>', act("addPerson", "Add a person", "primary"), "tabbed home"));
+  paintPeople();
+}
+function paintPeople() {
+  put($("#people"), !people ? '<p class="small pad">Loading…</p>' : people.map((p) => `<button type="button" class="line" data-person="${p.id}"><span class="t"><b>${esc(p.name)}${p.admin ? " (you)" : ""}</b><small>${p.off ? '<span class="warn">Turned off</span>' : p.today.limit == null ? plural(p.today.used, "ad") + " today" : `${p.today.used} of ${p.today.limit} ads today`}</small></span>${icon("next", 18)}</button>`).join(""));
+}
+function personSheet(id) {
+  const p = people.find((x) => x.id === id);
+  const body = openSheet(p.name, `<p class="lead">${p.login ? "ID: " + esc(p.login) : "No ID yet."}<br>${plural(p.made, "ad")} made in total.</p><p class="err" id="ppErr" role="alert"></p><div class="stack">${act("newPw", p.login ? "Make a new password" : "Make an ID and password", "primary")}${p.admin ? "" : act("onOff", p.off ? "Turn on again" : "Turn off", p.off ? "line" : "danger")}</div><p class="small">${p.login ? "A new password stops the old one and signs them out." : ""}${p.admin || p.off ? "" : " Turning off signs them out. Their ads are kept."}</p>`);
+  const send = async (b, what, then) => { b.disabled = true; try { const d = await api(`/api/people/${id}/${what}`, {}); people = d.people; then(d); } catch (e) { $("#ppErr").textContent = e.message; b.disabled = false; } };
+  body.newPw = (b) => send(b, "password", (d) => credentials(p.name, d));
+  body.onOff = (b) => send(b, p.off ? "on" : "off", () => { closeSheet(paint); say(p.off ? "Turned on." : "Turned off."); });
+}
+function addPersonSheet() {
+  const body = openSheet("Add a person", `<form class="stack"><label for="ppName">What is their name?</label><input type="text" id="ppName" maxlength="40" autocomplete="off"><p class="err" id="ppErr" role="alert"></p><button class="btn primary">Make ID and password</button></form>`);
+  $("form", body).onsubmit = async (e) => {
+    e.preventDefault();
+    const name = $("#ppName").value.trim(), btn = $("form .btn", body);
+    if (!name) return void ($("#ppErr").textContent = "Please type a name.");
+    btn.disabled = true;
+    try { const d = await api("/api/people", { name }); people = d.people; credentials(name, d); }
+    catch (err) { $("#ppErr").textContent = err.message; btn.disabled = false; }
+  };
+  $("#ppName").focus();
+}
+// The only time the password can be seen: the server keeps a scrambled copy.
+function credentials(name, { login, password }) {
+  const body = openSheet("Send this to " + name, `<dl class="creds"><div><dt>ID</dt><dd>${esc(login)}</dd></div><div><dt>Password</dt><dd>${esc(password)}</dd></div></dl><p class="small">The password is shown only now. You can always make a new one.</p><p class="small" id="crMsg" role="status"></p><div class="stack">${navigator.share ? act("sendCreds", "Send", "primary") : ""}${act("copyCreds", "Copy", navigator.share ? "line" : "primary")}</div>`);
+  body.text = `UGC Ad Maker\nOpen: ${location.origin}\nID: ${login}\nPassword: ${password}`;
 }
 
 const thisAccount = () => (accounts || []).find((a) => a.id === Number(route().v));
@@ -759,7 +810,7 @@ function renameSheet() {
 
 // ---------- events ----------
 const ACTS = {
-  back: () => back(route().k === "step" && Number(route().v) > 2 ? "#step=" + (Number(route().v) - 1) : route().k === "account" ? "#accounts" : route().k === "job" ? "#history" : "#home"),
+  back: () => back(route().k === "step" && Number(route().v) > 2 ? "#step=" + (Number(route().v) - 1) : ["account", "people"].includes(route().k) ? "#accounts" : route().k === "job" ? "#history" : "#home"),
   retry: () => { offline(false); return go(); },
   async accept(b) {
     b.disabled = true;
@@ -770,6 +821,18 @@ const ACTS = {
       $("#inviteErr").textContent = e.message; b.disabled = false;
     }
   },
+  showPw(b) { const i = $("#lgPw"), on = i.type === "password"; i.type = on ? "text" : "password"; b.textContent = on ? "Hide password" : "Show password"; },
+  askOut: () => openSheet("Sign out?", `<p class="lead">You need your ID and password to come back.</p><p class="err" id="outErr" role="alert"></p><div class="stack">${act("signOut", "Sign out", "danger")}${act("closeSheet", "Stay signed in", "primary")}</div>`),
+  async signOut(b) {
+    b.disabled = true;
+    try { await api("/api/logout", {}); closeSheet(() => { me = accounts = jobs = people = null; swap("#home"); }); }
+    catch (e) { $("#outErr").textContent = e.message; b.disabled = false; }
+  },
+  addPerson: addPersonSheet,
+  newPw: (b) => $("#sheetBody").newPw(b),
+  onOff: (b) => $("#sheetBody").onOff(b),
+  sendCreds: () => navigator.share({ text: $("#sheetBody").text }).catch(() => {}),
+  copyCreds: () => navigator.clipboard.writeText($("#sheetBody").text).then(() => ($("#crMsg").textContent = "Copied."), () => ($("#crMsg").textContent = "Couldn't copy. Press and hold the text instead.")),
   redeem: redeemSheet,
   agy: agySignin,
   closeSheet: () => closeSheet(),
@@ -820,6 +883,7 @@ document.addEventListener("click", (e) => {
   if (d.next) return next(Number(d.next), b);
   if (d.pick) return document.getElementById(d.pick).click();
   if (d.part) return editPart(Number(d.part));
+  if (d.person) return personSheet(Number(d.person));
   if (d.signin) return signInOr($("#acctErr") || $("#acErr") || $("#actErr"), route().k === "job" ? "job" : "account", Number(d.signin));
 });
 document.addEventListener("change", (e) => {
@@ -840,7 +904,7 @@ document.addEventListener("input", (e) => {
   saveDraft();
 });
 // The keyboard opened: bring the field being typed in back into view (the sign-in does this itself).
-addEventListener("resize", () => { const f = document.activeElement; if (!sheet.classList.contains("full") && f?.matches("input[type=text],textarea")) f.scrollIntoView({ block: "center" }); });
+addEventListener("resize", () => { const f = document.activeElement; if (!sheet.classList.contains("full") && f?.matches("input[type=text],input[type=password],textarea")) f.scrollIntoView({ block: "center" }); });
 document.addEventListener("dragover", (e) => { if (e.target.closest(".drop")) e.preventDefault(); });
 document.addEventListener("drop", (e) => {
   const box = e.target.closest("[data-photo]");

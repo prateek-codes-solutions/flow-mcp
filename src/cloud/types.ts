@@ -17,6 +17,8 @@ export class HttpError extends Error {
 export interface User {
   id: number;
   name: string;
+  login?: string; // set when they sign in with an ID and password
+  admin?: true;
 }
 
 export interface HandlerCtx {
