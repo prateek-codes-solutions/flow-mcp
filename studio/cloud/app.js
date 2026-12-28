@@ -761,7 +761,11 @@ const ACTS = {
   async accept(b) {
     b.disabled = true;
     try { await api("/api/invite/accept", { token: view.dataset.token }); me = accounts = jobs = null; swap("#home"); }
-    catch (e) { $("#inviteErr").textContent = e.message; b.disabled = false; }
+    catch (e) {
+      // A link works once. Opened again on a phone that is still signed in, it just opens the app.
+      if (e.status === 400 && (await fetch("/api/me", { credentials: "same-origin" }).catch(() => null))?.ok) { me = accounts = jobs = null; return swap("#home"); }
+      $("#inviteErr").textContent = e.message; b.disabled = false;
+    }
   },
   redeem: redeemSheet,
   agy: agySignin,
