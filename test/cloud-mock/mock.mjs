@@ -1,236 +1,197 @@
-// Dev mock of the UGC Ad Maker Cloud API (docs/cloud-plan.md), in memory, no deps.
-// Serves studio/cloud/ at / and a fake signin.js. Run: node test/cloud-mock/mock.mjs  (PORT=8880, MOCK_SPEED=1)
-// Extra mock-only route: GET /mock/set?ads=0&until=<ms>&agy=0|1&reset=1 to put the app in a state for screenshots.
+// Mock of the UGC Ad Maker Cloud server (docs/cloud-plan.md) for the phone app: in memory, no Google, no Flow, no deps.
+// Serves the real studio/cloud/. By hand: node test/cloud-mock/mock.mjs, then open http://127.0.0.1:8880/#invite=x
+// (Google's page is then an empty card; app.mjs passes a real drawing of it.) Used by test/cloud-mock/app.mjs.
 import http from "node:http";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import crypto from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 
-const HERE = import.meta.dirname, ROOT = path.resolve(HERE, "../../studio/cloud");
-const PORT = Number(process.env.PORT) || 8880, SPEED = Number(process.env.MOCK_SPEED) || 1;
-const DL = "C:/Users/prate/Downloads/";
+const ROOT = path.resolve(import.meta.dirname, "../../studio/cloud");
+const LINES = ["Do baje tak main ceiling dekhti thi. Din bhar stress aur neend gayab. Phir maine pure Ashwagandha Powder try kiya. Sach bataun, kaam kar gaya.", "Ab main aaram se so jaati hoon. Trust me yaar, ek baar try karke dekho.",
+  "Office ka stress, ghar ka kaam, sab chalta tha. Ab roz raat ko ek chammach doodh mein, bas.", "Aap bhi try karo. Link neeche hai, honestly."];
+const LINES2 = ["Yaar, neend hi nahi aati thi mujhe. Ashwagandha Powder shuru kiya aur ab raat ko aaram se so jaati hoon.", "Bas ek chammach doodh mein. Tum bhi try karo.", LINES[2], LINES[3]];
+const EMPTY_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=", "base64");
+const words = (t) => t.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
 
-function testVideo() {
-  for (const f of [process.env.MOCK_VIDEO, "C:/Users/prate/Videos/UGC Ads/20261223-182249/final-dissolve.mp4"]) if (f && fs.existsSync(f)) return f;
-  const out = path.join(os.tmpdir(), "ugc-cloud-mock-test.mp4");
-  if (!fs.existsSync(out)) spawnSync("ffmpeg", ["-y", "-f", "lavfi", "-i", "testsrc2=s=360x640:d=3", "-pix_fmt", "yuv420p", out], { stdio: "ignore" });
-  return out;
-}
-const VIDEO = testVideo();
-const photo = (f) => (fs.existsSync(DL + f) ? fs.readFileSync(DL + f) : Buffer.alloc(0));
-
-const LINES16 = ["Raat 2 baje tak jaagti rehti thi. Stress jaata hi nahi tha...", "Phir maine Ancient Remedy ka Ashwagandha Powder try kiya - ab neend time pe aati hai."];
-const LINES32 = [LINES16[0], "Office ka pressure, ghar ka kaam - mind kabhi rest hi nahi karta tha.",
-  "Phir maine Ancient Remedy ka Ashwagandha Powder shuru kiya. Bas ek chammach doodh mein, raat ko.", "Ab main relaxed rehti hoon aur neend bhi poori hoti hai. Aap bhi try karo!"];
-
-let S;
-function reset() {
-  const now = Date.now(), H = 3600e3;
-  S = {
-    user: { id: 1, name: "Priya" },
-    brands: [{ id: 1, name: "Ancient Remedy" }, { id: 2, name: "Glow Naturals" }],
-    ent: { adsLeft: 3, until: 0 },
-    agy: { signedIn: false, email: null },
-    nextAcct: 4,
-    accounts: [
-      { id: 1, brandId: 1, label: "Priya's Gmail", position: 1, signedIn: true, credits: 952, checked: now - 2 * H, message: null },
-      { id: 2, brandId: 1, label: "Shop account", position: 2, signedIn: false, credits: null, checked: null, message: null },
-      { id: 3, brandId: 2, label: "Glow main", position: 1, signedIn: true, credits: 600, checked: now - 26 * H, message: null },
-    ],
-    uploads: new Map([["u-product", { type: "image/jpeg", body: photo("ashwagandha-product.jpg") }], ["u-model", { type: "image/jpeg", body: photo("model-photo.jpg") }]]),
-    jobs: [],
+export function fresh(over = {}) {
+  return {
+    brands: [{ id: 1, name: "Ancient Remedy" }], adsLeft: 5, until: 0, used: 0, limit: 2, agy: { signedIn: true, email: null, shared: true },
+    accounts: [], jobs: [], uploads: new Map(), next: 1, requests: [],
+    speed: { writing: 1500, clip: 2500, joining: 1500, credits: 4000 }, // milliseconds
+    failAt: 0, rewriteFails: false, down: false, video: null, render: null, ...over,
   };
-  const input = (length) => ({ length, resolution: "720p", language: "Hinglish", productName: "Ashwagandha Powder", productDescription: "Pure ashwagandha root powder for stress and sleep.", speech: "Talk like a friend.", productPhoto: "u-product", modelPhoto: "u-model" });
-  const done = mkJob(1, input(16), now - 30 * H); done.status = "done"; done.phase = "done"; done.result = { url: `/media/jobs/${done.id}/final.mp4`, seconds: 16 }; done.updated = done.created + 7 * 60e3 + 12e3; fill(done);
-  const failed = mkJob(1, input(32), now - 50 * H); failed.status = "failed"; failed.phase = "failed"; failed.error = "Google Flow said there was unusual activity on Shop account, so we stopped. Nothing more was spent."; failed.refunded = true; fill(failed);
-  const cancelled = mkJob(2, { ...input(16), productName: "Rose Face Serum" }, now - 75 * H); cancelled.status = "cancelled"; cancelled.phase = "cancelled"; fill(cancelled);
-  S.jobs.push(done, failed, cancelled);
 }
+export const account = (S, label, o = {}) => { const a = { id: S.next++, brandId: 1, label, position: 1, signedIn: true, credits: 1040, checked: Date.now(), message: null, busy: false, ...o }; S.accounts.push(a); return a; };
 
-function mkJob(brandId, input, created = Date.now()) {
-  return { id: crypto.randomBytes(5).toString("hex"), brandId, status: "active", phase: "writing", input, script: null, plan: null, creditsTotal: 0, progress: null, error: null, result: null, created, updated: created, timeline: null, refunded: false };
-}
+const entitlement = (S) => ({ adsLeft: S.adsLeft, until: S.until, today: { used: S.used, limit: S.limit, left: S.limit === null ? null : Math.max(0, S.limit - S.used), resetsAt: new Date().setHours(24, 0, 0, 0) } });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function fill(j, accts) {
-  const n = j.input.length === 32 ? 4 : 2, per = j.input.resolution === "720p" ? 24 : 8;
-  accts = accts || S.accounts.filter((a) => a.brandId === j.brandId).slice(0, 2);
-  j.script = { clips: (n === 4 ? LINES32 : LINES16).map((line) => ({ line })) };
-  j.plan = Array.from({ length: n }, (_, i) => { const a = accts[n === 4 && i >= 2 ? 1 : 0] || accts[0]; return { clip: i + 1, seconds: 8, accountId: a.id, accountLabel: a.label, credits: per }; });
-  j.creditsTotal = n * per;
-}
-
-// Walks an active job through its phases on a timer.
-function tick(j) {
-  if (j.status !== "active") return j;
-  const now = Date.now(), ms = (s) => (s * 1000) / SPEED;
-  if (!j.timeline) {
-    if (now - j.created > ms(4) && j.phase === "writing") { j.phase = "confirm"; j.updated = now; }
-    return j;
-  }
-  let t = now - j.timeline.start;
-  for (const st of j.timeline.steps) {
-    if (t < ms(st.dur)) {
-      if (j.phase !== st.phase || (j.progress && j.progress.clip) !== st.clip) j.updated = now;
-      j.phase = st.phase;
-      j.progress = st.clip ? { clip: st.clip, of: j.plan.length, message: st.message } : null;
-      return j;
-    }
-    t -= ms(st.dur);
-  }
-  j.status = "done"; j.phase = "done"; j.progress = null; j.updated = now;
-  j.result = { url: `/media/jobs/${j.id}/final.mp4`, seconds: j.input.length };
-  for (const p of j.plan) { const a = S.accounts.find((x) => x.id === p.accountId); if (a && a.credits != null) a.credits -= p.credits; }
+export function mkJob(S, input, o = {}) {
+  const n = input.length === 32 ? 4 : 2, per = input.resolution === "360p" ? [10, 6] : [30, 18], own = S.accounts.filter((a) => a.signedIn);
+  const j = {
+    id: `job${S.next++}`.padEnd(16, "x"), brandId: 1, status: "active", phase: "writing", input, script: null, creditsUsed: 0, creditsTotal: 48,
+    plan: Array.from({ length: n }, (_, i) => ({ clip: i + 1, seconds: i % 2 ? 6 : 10, accountId: own[i >> 1]?.id, accountLabel: own[i >> 1]?.label, credits: per[i % 2] })),
+    progress: { clip: null, of: n, message: "" }, cancelling: false, refunded: false, error: null, result: null, partial: null, created: Date.now(), updated: Date.now(), ...o,
+  };
+  S.jobs.push(j);
   return j;
 }
+export const finish = (j, o = {}) => Object.assign(j, { status: "done", phase: "done", script: { clips: LINES.slice(0, j.plan.length).map((line) => ({ line })) }, result: { url: `/media/jobs/${j.id}/final.mp4`, seconds: j.input.length }, ...o });
 
-function steps(j) {
-  const out = [{ phase: "queued", dur: 2 }];
-  j.plan.forEach((p, i) => {
-    if (i > 0 && j.plan[i - 1].accountId !== p.accountId) out.push({ phase: "switching", clip: p.clip, dur: 3, message: "Switching to " + p.accountLabel });
-    out.push({ phase: "clip", clip: p.clip, dur: 5, message: "Google Flow is making this clip" });
-  });
-  out.push({ phase: "joining", dur: 3 });
-  return out;
+async function write(S, j, again) {
+  j.phase = "writing";
+  await sleep(S.speed.writing);
+  if (j.status !== "active") return;
+  if (again && S.rewriteFails) j.progress.message = "A new script could not be written, so this is the one you had. You can change the words yourself.";
+  else { j.script = { clips: (again ? LINES2 : LINES).slice(0, j.plan.length).map((line) => ({ line })) }; j.progress.message = "Check the script and the cost (48 credits), then confirm"; }
+  j.phase = "confirm";
 }
-
-const pub = (j) => { tick(j); const { timeline, ...rest } = j; return rest; };
-const acctOut = (a) => ({ id: a.id, label: a.label, position: a.position, signedIn: a.signedIn, credits: a.credits, checked: a.checked, message: a.message, busy: S.jobs.some((j) => j.status === "active" && j.timeline && j.plan.some((p) => p.accountId === a.id)) });
-const myBrand = (id) => S.brands.find((b) => b.id === Number(id));
-
-const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".webmanifest": "application/manifest+json", ".png": "image/png", ".svg": "image/svg+xml" };
-
-async function readBody(req) { const parts = []; for await (const c of req) parts.push(c); return Buffer.concat(parts); }
-function send(res, status, data, headers = {}) { res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers }); res.end(JSON.stringify(data)); }
-const fail = (res, status, error) => send(res, status, { error });
-
-function sendFile(req, res, file, type) {
-  const size = fs.statSync(file).size, range = /bytes=(\d*)-(\d*)/.exec(req.headers.range || "");
-  if (range) {
-    const start = range[1] ? Number(range[1]) : size - Number(range[2]), end = range[1] && range[2] ? Number(range[2]) : size - 1;
-    res.writeHead(206, { "content-type": type, "accept-ranges": "bytes", "content-range": `bytes ${start}-${end}/${size}`, "content-length": end - start + 1 });
-    return fs.createReadStream(file, { start, end }).pipe(res);
+async function make(S, j) {
+  const own = S.accounts.filter((a) => j.plan.some((p) => p.accountId === a.id)), end = (o) => { own.forEach((a) => (a.busy = false)); Object.assign(j, { updated: Date.now(), cancelling: false }, o); };
+  j.phase = "queued"; S.adsLeft--; S.used++;
+  await sleep(700);
+  own.forEach((a) => (a.busy = true));
+  for (const [i, p] of j.plan.entries()) {
+    if (j.cancelling || j.status !== "active") return j.status === "active" && end({ status: "cancelled", phase: "cancelled" });
+    if (i && j.plan[i - 1].accountId !== p.accountId) { j.phase = "switching"; j.progress = { clip: p.clip, of: j.plan.length, message: "" }; await sleep(S.speed.clip / 2); }
+    j.phase = "clip";
+    j.progress = { clip: p.clip, of: j.plan.length, message: `Making clip ${p.clip} (40%)` };
+    await sleep(S.speed.clip);
+    if (S.failAt === p.clip) {
+      const why = `Clip ${p.clip} on ${p.accountLabel}: We noticed some unusual activity.`;
+      if (i === 0) { S.adsLeft++; S.used--; return end({ status: "failed", phase: "failed", refunded: true, error: why + " Your ad was given back, so it does not count." }); }
+      j.partial = { made: i, planned: j.plan.length, seconds: 10, reason: why };
+      break;
+    }
+    S.accounts.find((a) => a.id === p.accountId).credits -= p.credits;
+    j.creditsUsed += p.credits;
   }
-  res.writeHead(200, { "content-type": type, "accept-ranges": "bytes", "content-length": size, "cache-control": "no-cache" });
-  fs.createReadStream(file).pipe(res);
+  j.phase = "joining";
+  j.progress = { clip: null, of: j.plan.length, message: j.partial ? `Clip ${j.partial.made + 1} did not work, so your ad is being finished with the part that did` : "Joining the clips into one video" };
+  await sleep(S.speed.joining);
+  end(finish(j, { result: { url: `/media/jobs/${j.id}/final.mp4`, seconds: j.partial ? 10 : j.input.length } }));
 }
 
-reset();
-http.createServer(async (req, res) => {
-  const url = new URL(req.url, "http://x"), p = url.pathname, m = req.method;
-  const authed = /(^|;\s*)ugc_s=mock/.test(req.headers.cookie || "");
-  try {
-    if (p === "/mock/set") {
-      if (url.searchParams.get("reset")) reset();
-      if (url.searchParams.has("ads")) S.ent.adsLeft = Number(url.searchParams.get("ads"));
-      if (url.searchParams.has("until")) S.ent.until = Number(url.searchParams.get("until"));
-      if (url.searchParams.has("agy")) S.agy = url.searchParams.get("agy") === "1" ? { signedIn: true, email: "priya.sharma@gmail.com" } : { signedIn: false, email: null };
-      return send(res, 200, { ok: true });
+// Google's sign-in as the phone sees it. Emails: bad@ is refused, odd@ gets a page we know nothing about.
+const PW = (w) => ({ key: "0:Passwd", x: 24, y: 196, w: w - 48, h: 56, type: "password", inputmode: "", label: "Enter your password", font: 16, color: "rgb(31,31,31)", bg: "rgb(255,255,255)", empty: true, focused: false });
+const signins = new Map();
+async function push(S, s, phase, name, o = {}) {
+  s.head = { phase, error: "", n: s.n, ...o };
+  s.image = Buffer.alloc(0);
+  if (name) { Object.assign(s.head, { w: s.w, h: s.h, fields: [], help: false, approve: false, welcome: false, inner: false, ...o }); s.image = S.render ? await S.render(name, s.w, s.h) : EMPTY_PNG; }
+  s.name = name;
+  s.send();
+}
+async function input(S, s, i) {
+  if (i.type === "close") { signins.delete(s.id); return s.res?.end(); }
+  if (i.type === "email") {
+    await push(S, s, "checking");
+    await sleep(300);
+    if (i.text.startsWith("bad")) return push(S, s, "email", null, { error: "Google did not accept that email address. Check the spelling and try again." });
+    return i.text.startsWith("odd") ? push(S, s, "live", "odd") : push(S, s, "live", "password", { fields: [PW(s.w)], help: true });
+  }
+  if (i.type === "help") return push(S, s, "live", "options");
+  if (i.type === "tap" && s.name === "options") return push(S, s, "live", "approve", { approve: true });
+  if (i.enter) return push(S, s, "signedIn");
+  if (s.name) return push(S, s, s.head.phase, s.name, s.head);
+}
+
+const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".webmanifest": "application/manifest+json", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
+
+export function serve(box, port = 8880) { // box.S is the state; replace it for a new test
+  const server = http.createServer(async (req, res) => {
+    const S = box.S, p = new URL(req.url, "http://x").pathname, m = req.method;
+    const send = (status, data, h = {}) => { res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...h }); res.end(JSON.stringify(data)); };
+    const fail = (status, error) => send(status, { error });
+    const parts = []; for await (const c of req) parts.push(c);
+    const raw = Buffer.concat(parts), body = () => JSON.parse(raw.toString() || "{}");
+    const api = /^\/(api|media)\//.test(p);
+    if (api && S.down) return req.socket.destroy();
+    if (!api) {
+      const file = path.join(ROOT, p === "/" ? "index.html" : p);
+      if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return fail(404, "Not found.");
+      res.writeHead(200, { "content-type": TYPES[path.extname(file)], "cache-control": "no-cache" });
+      return res.end(fs.readFileSync(file));
     }
-    if (p.startsWith("/api/") || p.startsWith("/media/")) {
-      if (m !== "GET" && req.headers["x-ugc"] !== "1") return fail(res, 403, "Please reload the app and try again.");
-      if (p === "/api/health") return send(res, 200, { name: "ugc-cloud", ok: true });
-      if (p === "/api/invite/accept" && m === "POST") {
-        const { token } = JSON.parse(await readBody(req) || "{}");
-        if (!token || token === "used") return fail(res, 410, "This invite link has already been used or has expired.");
-        return send(res, 200, { user: S.user }, { "set-cookie": "ugc_s=mock; HttpOnly; SameSite=Strict; Path=/; Max-Age=15552000" });
-      }
-      if (!authed) return fail(res, 401, "Please open your invite link to sign in.");
-      if (p === "/api/logout" && m === "POST") return send(res, 200, {}, { "set-cookie": "ugc_s=; Path=/; Max-Age=0" });
-      if (p === "/api/me") return send(res, 200, { user: S.user, brands: S.brands, entitlement: S.ent, agy: S.agy });
-      if (p === "/api/codes/redeem" && m === "POST") {
-        const code = String(JSON.parse(await readBody(req)).code || "").toUpperCase().replace(/[^0-9A-Z]/g, "");
-        if (code.length !== 16 || code.startsWith("BAD")) return fail(res, 400, "That code doesn't work. Please check it and try again.");
-        if (code.startsWith("DAYS")) S.ent.until = Date.now() + 15 * 864e5; else S.ent.adsLeft += 5;
-        return send(res, 200, { entitlement: S.ent });
-      }
-      let r;
-      if ((r = /^\/api\/brands\/(\d+)\/accounts$/.exec(p))) {
-        if (!myBrand(r[1])) return fail(res, 404, "Not found.");
-        if (m === "POST") {
-          const { label } = JSON.parse(await readBody(req));
-          if (!String(label || "").trim()) return fail(res, 400, "Please type a name for the account.");
-          const a = { id: S.nextAcct++, brandId: Number(r[1]), label: String(label).trim().slice(0, 40), position: 9, signedIn: false, credits: null, checked: null, message: null };
-          S.accounts.push(a);
-          return send(res, 200, { account: acctOut(a) });
-        }
-        return send(res, 200, { accounts: S.accounts.filter((a) => a.brandId === Number(r[1])).map(acctOut) });
-      }
-      if ((r = /^\/api\/accounts\/(\d+)(\/check)?$/.exec(p))) {
-        const a = S.accounts.find((x) => x.id === Number(r[1]));
-        if (!a) return fail(res, 404, "Not found.");
-        if (m === "DELETE") {
-          if (acctOut(a).busy) return fail(res, 409, "This account is making an ad right now. Try again when it's finished.");
-          S.accounts = S.accounts.filter((x) => x !== a);
-          return send(res, 200, {});
-        }
-        if (r[2] && m === "POST") { await new Promise((ok) => setTimeout(ok, 800)); a.checked = Date.now(); return send(res, 200, { account: acctOut(a) }); }
-      }
-      if ((r = /^\/api\/signin\/(\d+)\/done$/.exec(p)) && m === "POST") {
-        const a = S.accounts.find((x) => x.id === Number(r[1]));
-        if (!a) return fail(res, 404, "Not found.");
-        Object.assign(a, { signedIn: true, credits: 1000, checked: Date.now(), message: null });
-        return send(res, 200, { account: acctOut(a) });
-      }
-      if (p === "/api/agy/status") return send(res, 200, S.agy);
-      if (p === "/api/agy/start" && m === "POST") return send(res, 200, { url: "https://accounts.google.com/o/oauth2/auth?mock=1" });
-      if (p === "/api/agy/code" && m === "POST") { S.agy = { signedIn: true, email: "priya.sharma@gmail.com" }; return send(res, 200, S.agy); }
-      if (p === "/api/upload" && m === "POST") {
-        const body = await readBody(req);
-        if (body.length > 20 * 1024 * 1024) return fail(res, 413, "That photo is too big. Please choose one under 20 MB.");
-        const sig = body.subarray(0, 12).toString("latin1");
-        const type = sig.startsWith("\xff\xd8\xff") ? "image/jpeg" : sig.startsWith("\x89PNG") ? "image/png" : sig.startsWith("RIFF") && sig.slice(8) === "WEBP" ? "image/webp" : null;
-        if (!type) return fail(res, 400, "Please choose a JPG, PNG or WEBP photo.");
-        const id = "u-" + crypto.randomBytes(6).toString("hex");
-        S.uploads.set(id, { type, body });
-        return send(res, 200, { path: id, url: "/media/uploads/" + id });
-      }
-      if ((r = /^\/media\/uploads\/([\w-]+)$/.exec(p))) {
-        const u = S.uploads.get(r[1]);
-        if (!u) return fail(res, 404, "Not found.");
-        res.writeHead(200, { "content-type": u.type, "cache-control": "private, max-age=3600" });
-        return res.end(u.body);
-      }
-      if ((r = /^\/media\/jobs\/(\w+)\/final\.mp4$/.exec(p))) return sendFile(req, res, VIDEO, "video/mp4");
-      if (p === "/api/jobs" && m === "GET") return send(res, 200, { jobs: [...S.jobs].sort((a, b) => b.created - a.created).slice(0, 50).map(pub) });
-      if (p === "/api/jobs" && m === "POST") {
-        const b = JSON.parse(await readBody(req));
-        if (!myBrand(b.brandId)) return fail(res, 404, "Not found.");
-        if (!(S.ent.until > Date.now()) && S.ent.adsLeft < 1) return fail(res, 402, "You have no ads left. Enter a code to get more.");
-        if (!S.agy.signedIn) return fail(res, 400, "Please sign in to Antigravity first - it writes your script.");
-        const ok = S.accounts.filter((a) => a.brandId === b.brandId && a.signedIn), need = b.length === 32 ? 2 : 1;
-        if (ok.length < need) return fail(res, 400, `A ${b.length}-second ad needs ${need} signed-in Google account${need > 1 ? "s" : ""}. ${myBrand(b.brandId).name} has ${ok.length}. Sign in on the Accounts screen.`);
-        const j = mkJob(b.brandId, { length: b.length, resolution: b.resolution, language: b.language, productName: b.productName, productDescription: b.productDescription, speech: b.speech, productPhoto: b.productPhoto, modelPhoto: b.modelPhoto });
-        fill(j, ok);
-        S.jobs.push(j);
-        return send(res, 200, { job: pub(j) });
-      }
-      if ((r = /^\/api\/jobs\/(\w+)(\/confirm|\/cancel)?$/.exec(p))) {
-        const j = S.jobs.find((x) => x.id === r[1]);
-        if (!j) return fail(res, 404, "We couldn't find that ad.");
-        tick(j);
-        if (r[2] === "/confirm" && m === "POST") {
-          if (j.phase !== "confirm") return fail(res, 409, "This ad has already started.");
-          if (!(S.ent.until > Date.now())) { if (S.ent.adsLeft < 1) return fail(res, 402, "You have no ads left. Enter a code to get more."); S.ent.adsLeft--; }
-          j.timeline = { start: Date.now(), steps: steps(j) };
-          return send(res, 200, { job: pub(j) });
-        }
-        if (r[2] === "/cancel" && m === "POST") {
-          if (j.status !== "active" || ["clip", "switching", "joining"].includes(j.phase)) return fail(res, 409, "This ad can't be cancelled now - it's being made.");
-          if (j.timeline && !(S.ent.until > Date.now())) S.ent.adsLeft++;
-          Object.assign(j, { status: "cancelled", phase: "cancelled", timeline: null, updated: Date.now() });
-          return send(res, 200, { job: pub(j) });
-        }
-        return send(res, 200, { job: pub(j) });
-      }
-      return fail(res, 404, "Not found.");
+    S.requests.push(`${m} ${p}`);
+    if (m !== "GET" && req.headers["x-ugc"] !== "1") return fail(403, "Blocked.");
+    if (p === "/api/invite/accept") return body().token === "used" ? fail(400, "This invite link is not valid any more. Ask for a new one.") : send(200, {}, { "set-cookie": "ugc_s=mock; Path=/" });
+    if (!/ugc_s=mock/.test(req.headers.cookie || "")) return fail(401, "You are signed out. Open your invite link again.");
+    const live = (job) => send(200, { job, accounts: S.accounts.filter((a) => a.brandId === job.brandId), entitlement: entitlement(S) });
+    let r;
+    if (p === "/api/me") return send(200, { user: { id: 1, name: "Priya" }, brands: S.brands, entitlement: entitlement(S), agy: S.agy });
+    if (p === "/api/codes/redeem") { if (body().code.startsWith("BAD")) return fail(400, "That code is not valid."); S.adsLeft += 5; return send(200, { entitlement: entitlement(S) }); }
+    if ((r = /^\/api\/brands\/(\d+)\/accounts$/.exec(p))) return m === "POST" ? send(200, { account: account(S, body().label, { brandId: Number(r[1]), signedIn: false, credits: null }) }) : send(200, { accounts: S.accounts.filter((a) => a.brandId === Number(r[1])) });
+    if ((r = /^\/api\/accounts\/(\d+)(\/\w+)?$/.exec(p))) {
+      const a = S.accounts.find((x) => x.id === Number(r[1]));
+      if (m === "DELETE") { S.accounts = S.accounts.filter((x) => x !== a); return send(200, {}); }
+      if (r[2] === "/rename") a.label = body().label; else { await sleep(600); a.credits = S.checkGives ?? a.credits; a.checked = Date.now(); }
+      return send(200, { account: a });
     }
-    // static app
-    const rel = p === "/" ? "index.html" : decodeURIComponent(p.slice(1));
-    const file = rel === "signin.js" ? path.join(HERE, "signin.js") : path.join(ROOT, rel);
-    if (!file.startsWith(ROOT) && rel !== "signin.js") return fail(res, 404, "Not found.");
-    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return fail(res, 404, "Not found.");
-    sendFile(req, res, file, TYPES[path.extname(file)] || "application/octet-stream");
-  } catch (e) { console.error(e); fail(res, 500, "Something went wrong. Please try again."); }
-}).listen(PORT, "127.0.0.1", () => console.log(`ugc cloud mock on http://127.0.0.1:${PORT}  video: ${VIDEO}`));
+    if ((r = /^\/api\/signin\/(\d+)\/(\w+)$/.exec(p))) {
+      const id = Number(r[1]);
+      if (r[2] === "start") {
+        const s = { id, n: 0, ...body(), send() { if (!this.res || this.res.writableEnded || !this.head) return; const h = Buffer.from(JSON.stringify(this.head)), len = Buffer.alloc(8); len.writeUInt32BE(h.length, 0); len.writeUInt32BE(this.image.length, 4); this.res.write(Buffer.concat([len, h, this.image])); } };
+        S.size = { w: s.w, h: s.h };
+        s.w = Math.min(560, Math.max(320, s.w)); s.h = Math.min(1000, Math.max(400, s.h)); // viewSize in screencast.ts
+        signins.set(id, s);
+        setTimeout(() => push(S, s, "email"), 200);
+        return send(200, {});
+      }
+      const s = signins.get(id);
+      if (r[2] === "done") {
+        const a = S.accounts.find((x) => x.id === id);
+        signins.delete(id);
+        await sleep(300);
+        Object.assign(a, { signedIn: true, credits: null, message: null });
+        setTimeout(() => (a.credits = 1050), S.speed.credits);
+        return send(200, { account: { ...a } });
+      }
+      if (!s) return fail(404, "The sign-in screen is closed.");
+      if (r[2] === "frames") { res.writeHead(200, { "content-type": "application/octet-stream" }); res.flushHeaders(); s.res = res; return s.send(); }
+      for (const i of body().inputs) await input(S, s, i);
+      s.n++;
+      if (s.head) { s.head.n = s.n; s.send(); }
+      return send(200, {});
+    }
+    if (p === "/api/agy/status") return send(200, S.agy);
+    if (p === "/api/agy/start") return send(200, { url: "about:blank" });
+    if (p === "/api/agy/code") { S.agy.signedIn = true; return send(200, S.agy); }
+    if (p === "/api/upload") {
+      if (!(raw[0] === 0xff && raw[1] === 0xd8) && raw.toString("latin1", 1, 4) !== "PNG") return fail(415, "Please use a JPG, PNG or WEBP photo.");
+      const id = `u${S.next++}`; S.uploads.set(id, raw);
+      return send(200, { path: id, url: "/media/uploads/" + id });
+    }
+    if ((r = /^\/media\/uploads\/(.+)$/.exec(p))) { const u = S.uploads.get(r[1]); if (!u) return fail(404, "Not found."); res.writeHead(200, { "content-type": "image/jpeg" }); return res.end(u); }
+    if (/^\/media\/jobs\//.test(p)) {
+      if (!S.video) return fail(404, "Not found.");
+      const v = fs.readFileSync(S.video), g = /bytes=(\d+)-(\d*)/.exec(req.headers.range || "");
+      const a = g ? Number(g[1]) : 0, b = g && g[2] ? Number(g[2]) : v.length - 1;
+      res.writeHead(g ? 206 : 200, { "content-type": "video/mp4", "accept-ranges": "bytes", "content-length": b - a + 1, ...(g ? { "content-range": `bytes ${a}-${b}/${v.length}` } : {}) });
+      return res.end(v.subarray(a, b + 1));
+    }
+    if (p === "/api/jobs" && m === "GET") return send(200, { jobs: [...S.jobs].sort((a, b) => b.created - a.created) });
+    if (p === "/api/jobs") { const { brandId, ...i } = body(); const j = mkJob(S, i, { brandId }); void write(S, j); return live(j); }
+    if ((r = /^\/api\/jobs\/(\w+)(\/\w+)?$/.exec(p))) {
+      const j = S.jobs.find((x) => x.id === r[1]);
+      if (!j) return fail(404, "That ad was not found.");
+      if (r[2] && r[2] !== "/cancel" && j.phase !== "confirm") return fail(409, "This ad is not waiting for your OK.");
+      if (r[2] === "/confirm") { if (S.limit !== null && S.used >= S.limit) return fail(429, "You have made your 2 ads for today. You can make more tomorrow."); void make(S, j); }
+      if (r[2] === "/rewrite") void write(S, j, true);
+      if (r[2] === "/script") {
+        const { lines } = body(), bad = lines.findIndex((l, i) => words(l) > Math.floor(j.plan[i].seconds * 2.7));
+        if (bad >= 0) return fail(400, `Part ${bad + 1} is too long to say in ${j.plan[bad].seconds} seconds.`);
+        j.script = { clips: lines.map((line) => ({ line })) };
+      }
+      if (r[2] === "/cancel") { if (["clip", "switching"].includes(j.phase)) j.cancelling = true; else Object.assign(j, { status: "cancelled", phase: "cancelled" }); }
+      return live(j);
+    }
+    fail(404, "Not found.");
+  });
+  return new Promise((ok) => server.listen(port, "127.0.0.1", () => ok(server)));
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  await serve({ S: fresh() }, Number(process.env.PORT) || 8880);
+  console.log("mock on http://127.0.0.1:" + (Number(process.env.PORT) || 8880) + "/#invite=x");
+}
