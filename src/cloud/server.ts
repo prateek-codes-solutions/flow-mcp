@@ -13,6 +13,7 @@ import { Accounts, type MakeWorker } from "./accounts.js";
 import { RateLimit, SESSION_MS, acceptInvite, clientIp, cookieHeader, endSession, ownsBrand, readCookie, sessionUser, userBrands } from "./auth.js";
 import { entitlement, redeem, today } from "./codes.js";
 import { config as defaultConfig, type Config } from "./config.js";
+import { geminiScripts, geminiWrite } from "./gemini-script.js";
 import { openDb, type Db } from "./db.js";
 import { JOB_ID, Jobs, UPLOAD_ID, type CloudAgy } from "./jobs.js";
 import { HttpError, type CloudExt, type Handler, type HandlerCtx, type User } from "./types.js";
@@ -84,7 +85,7 @@ export async function createApp(o: AppOptions = {}): Promise<App> {
   const ext = o.ext ?? (await import("./routes-ext.js")).ext;
   const db = openDb(join(config.home, "db.sqlite"));
   const accounts = new Accounts(db, config, ext, log, o.makeWorker);
-  const jobs = new Jobs({ db, config, accounts, ext, log, agy: o.agy ?? ((args, cwd, env) => runAgy(args, cwd, log, env)), media: o.media ?? { probe, levels } });
+  const jobs = new Jobs({ db, config, accounts, ext, log, agy: o.agy ?? ((args, cwd, env) => (geminiScripts() ? geminiWrite(args, cwd, log) : runAgy(args, cwd, log, env))), media: o.media ?? { probe, levels } });
   const limits = new RateLimit();
   const STATIC = o.staticDir ?? STATIC_DIR;
   // sw.js is served with VERSION set to a hash of the whole app folder, taken at start-up: every release that changes a

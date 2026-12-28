@@ -4,6 +4,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { extname, join } from "node:path";
+import { plainWriter } from "./gemini-script.js";
 import { Stop, errText, writeScript, type AgyResult, type Log, type Media } from "../ugc-pipeline.js";
 import { tooLong, type Language, type Length, type Resolution, type Script } from "../ugc-plan.js";
 import type { Accounts, PlanRow } from "./accounts.js";
@@ -199,7 +200,7 @@ export class Jobs {
       user.id,
       brandId,
       JSON.stringify(input),
-      JSON.stringify({ clip: null, of: null, message: "Writing the script with Antigravity (about a minute)" }),
+      JSON.stringify({ clip: null, of: null, message: plainWriter("Writing the script with Antigravity (about a minute)") }),
       now,
       now,
     );
@@ -224,7 +225,7 @@ export class Jobs {
         length: input.length,
         clipCount: input.length === 32 ? 4 : 2,
         log: (m) => this.log(id, m),
-        step: (s) => this.progress(id, "writing", null, s),
+        step: (s) => this.progress(id, "writing", null, plainWriter(s)),
         signInHint: Object.keys(env).length ? AGY_HINT : OWNER_AGY,
       });
       if (this.row(id)?.status !== "active") return; // cancelled while writing
@@ -233,7 +234,7 @@ export class Jobs {
       run(this.d.db, "UPDATE jobs SET script = ?, plan = ?, accounts = ? WHERE id = ?", JSON.stringify(script), JSON.stringify(choice.plan), JSON.stringify(choice.accounts), id);
       this.progress(id, "confirm", null, `Check the script and the cost (${choice.total} credits), then confirm`);
     } catch (e) {
-      if (!old) return this.fail(id, e);
+      if (!old) return this.fail(id, e instanceof Stop ? new Stop(plainWriter(e.message)) : e);
       this.log(id, `rewrite failed: ${errText(e)}`);
       this.progress(id, "confirm", null, "A new script could not be written, so this is the one you had. You can change the words yourself.");
     }

@@ -4,6 +4,8 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { geminiKey } from "../gemini.js";
+import { geminiScripts } from "./gemini-script.js";
 
 const IS_WIN = process.platform === "win32";
 const LOGIN_TIMEOUT_MS = 10 * 60_000;
@@ -12,7 +14,7 @@ export const agyHome = (home: string, userId: number) => join(home, "agy", Strin
 
 // UGC_CLOUD_SHARED_AGY=1: every script is written with the owner's own Antigravity on this machine. Friends then have no
 // Antigravity sign-in at all, so they can neither see the owner's address nor replace the owner's sign-in.
-export const sharedAgy = () => process.env.UGC_CLOUD_SHARED_AGY === "1";
+export const sharedAgy = () => process.env.UGC_CLOUD_SHARED_AGY === "1" || geminiScripts();
 
 export function agyEnv(home: string, userId: number): Record<string, string> {
   if (sharedAgy()) return {};
@@ -78,6 +80,7 @@ function run(home: string, userId: number, args: string[], timeoutMs: number): P
 }
 
 export async function agyStatus(home: string, userId: number): Promise<{ signedIn: boolean; email: string | null; shared?: boolean }> {
+  if (geminiScripts()) return { signedIn: Boolean(geminiKey()), email: null, shared: true };
   if (!sharedAgy()) mkdirSync(agyHome(home, userId), { recursive: true });
   const r = await run(home, userId, ["login", "--status"], 30_000);
   if (sharedAgy()) return { signedIn: r.code === 0, email: null, shared: true };
