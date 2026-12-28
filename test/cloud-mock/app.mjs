@@ -24,6 +24,7 @@ const GOOGLE = {
   password: '<h1>Welcome</h1><p>name@gmail.com</p><div style="position:absolute;left:24px;right:24px;top:196px;height:56px;border:1px solid #747775;border-radius:4px;padding:17px 14px;color:#444746">Enter your password</div><div style="position:absolute;right:24px;top:310px;background:#0b57d0;color:#fff;border-radius:20px;padding:10px 24px">Next</div>',
   options: "<h1>Verify it's you</h1><p>Choose how you want to sign in:</p><p style='padding:18px 0;border-bottom:1px solid #ddd'>Tap <b>Yes</b> on your phone or tablet</p><p style='padding:18px 0'>Enter your password</p>",
   approve: "<h1>2-Step Verification</h1><p>name@gmail.com</p><h2 style='font:400 72px Arial;text-align:center;margin:24px'>47</h2><p><b>Check your phone</b><br>Google sent a notification to your phone. Tap Yes on the notification, then tap 47.</p><p style='color:#0b57d0'>Resend it</p><p style='color:#0b57d0'>Try another way</p>",
+  long: "<h1>Sign in faster</h1><div style='position:absolute;left:24px;top:1030px;background:#0b57d0;color:#fff;border-radius:20px;padding:10px 24px'>Not now</div>",
   phone: "<h1>Confirm your number</h1><p>US +1</p>",
   odd: "<h1>Verify it's you</h1><p>A page nobody expected.</p>",
 };
@@ -155,6 +156,21 @@ const T = {
     assert.deepEqual([S.picked.text, S.picked.index], ["India (+91)", 93]);
     await page.waitForTimeout(500); await g.click({ position: { x: 60, y: 200 } }); await see("Choose your country");
     await page.goBack(); await gone("Choose your country"); await page.waitForTimeout(600); assert.equal(S.picked.index, -1);
+  },
+  // A long Google page: a finger swipe reaches its last button.
+  async longpage() {
+    for (const [mail, size] of [["long@gmail.com", { w: 390, h: 844 }], ["long2@gmail.com", { w: 360, h: 592 }]]) {
+      const S = fresh({ accounts: [] });
+      await phone(S, size); await tap("Next"); await page.locator("#gsEmail").fill(mail); await tap("Continue");
+      await page.locator(".gs-page img").waitFor(); await page.waitForTimeout(500);
+      const cdp = await ctx.newCDPSession(page), touch = (type, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: y == null ? [] : [{ x: 150, y }] });
+      const at = () => page.locator(".gs-stage").evaluate((e) => ({ top: e.scrollTop, left: e.scrollHeight - e.clientHeight - e.scrollTop }));
+      assert.ok((await at()).left > 300, "the page is longer than the screen");
+      for (let i = 0; i < 6 && (await at()).left > 2; i++) { await touch("touchStart", 420); for (let y = 400; y >= 200; y -= 20) await touch("touchMove", y); await touch("touchEnd"); await page.waitForTimeout(350); }
+      assert.ok((await at()).left <= 2, "the end is reached: " + JSON.stringify(await at()));
+      const card = await page.locator(".gs-page").evaluate((e) => e.getBoundingClientRect().bottom), foot = await page.locator(".gs-foot").evaluate((e) => e.getBoundingClientRect().top);
+      assert.ok(card <= foot, "the last button is above our own buttons"); await shot("signin-long-" + size.w);
+    }
   },
   async gate32() {
     const S = fresh(); account(S, "My Google 1");

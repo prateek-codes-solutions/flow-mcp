@@ -199,8 +199,10 @@ function look() {
   }
   const options = [...(lists.at(-1)?.querySelectorAll("[role=option]") ?? [])].map((e) => text(e).replace(/\s+/g, " ").slice(0, 80));
   // The smallest scrolling part: an open menu lies on top of a scrolling page.
-  const inner = [...document.querySelectorAll("body *")]
-    .filter((e) => e.scrollHeight > e.clientHeight + 20 && e.clientHeight > 120 && /auto|scroll/.test(getComputedStyle(e).overflowY) && shown(e))
+  const scrollers = [...document.querySelectorAll("body *")].filter((e) => e.scrollHeight > e.clientHeight + 20 && e.clientHeight > 120 && /auto|scroll/.test(getComputedStyle(e).overflowY) && shown(e));
+  // A page that scrolls inside its own full-size box needs that box's hidden part in the picture as well.
+  const hidden = Math.max(0, ...scrollers.filter((e) => e.clientHeight > window.innerHeight * 0.6).map((e) => e.scrollHeight - e.clientHeight));
+  const inner = scrollers
     .map((e) => e.getBoundingClientRect())
     .sort((a, b) => a.width * a.height - b.width * b.height)[0];
   const email = inputs.find((e) => shown(e) && (e.id === "identifierId" || e.name === "identifier" || e.type === "email"));
@@ -215,7 +217,7 @@ function look() {
     refused: google && (/\/signin\/rejected/.test(path) || /browser or app may not be secure/i.test(text(document.body))),
     approve: google && /\/challenge\/(dp|az)\b/.test(path),
     dialog: dialogs.some((d) => !/what.s new/i.test(text(d))), // flow-mcp closes "What's new" itself
-    height: document.documentElement.scrollHeight,
+    height: document.documentElement.scrollHeight + hidden,
     view: window.innerHeight,
     inner: inner ? { x: inner.x, y: inner.y, w: inner.width, h: inner.height } : null,
     options: options.length > 8 && options.length < 2000 ? options : undefined,
@@ -258,6 +260,7 @@ export class Session {
   private viewers = new Map<Viewer, { busy: boolean; seen: number; image: Buffer | null }>();
   private height: number;
   private grown = 0;
+  private wrongSize = 0;
   private path = "";
   private india = ""; // the page where India was already chosen: whatever the person picks after that stays
   private timer: NodeJS.Timeout | null = null;
@@ -271,6 +274,8 @@ export class Session {
   private pendingEmail: string | null = null;
   private sawGoogle = false; // Flow also opens signed out, so its address only counts after Google's sign-in page
   private steady = 0;
+  private strayed = 0;
+  private url = "";
 
   constructor(
     readonly accountId: number,
@@ -286,6 +291,7 @@ export class Session {
   }
 
   async begin(url: string) {
+    this.url = url;
     this.page.on("framenavigated", (fr) => {
       if (fr !== this.page.mainFrame()) return;
       if (onGoogle(fr.url())) this.sawGoogle = true;
@@ -331,6 +337,7 @@ export class Session {
       if (onGoogle(at)) {
         const l = await this.look();
         if (l?.refused) return this.fail(REFUSED);
+        if (l?.ready && l.emailKey && this.strayed) return this.set("live"); // the phone is past its own email screen
         if (l?.ready && l.emailKey) {
           this.set("email");
           const email = this.pendingEmail;
@@ -395,6 +402,12 @@ export class Session {
   // signed-out visitors too, and a message Flow wants accepted (new accounts) keeps the page open.
   private async watch() {
     if (this.head.phase !== "live") return;
+    // After an account recovery Google ends on its own account pages: signed in, but Flow is not. Go there from here.
+    if (this.sawGoogle && this.strayed < 2 && parse(this.page.url())?.hostname === "myaccount.google.com") {
+      this.strayed++;
+      this.set("opening");
+      return void this.open(this.url).catch(() => this.fail(NOT_OPENED));
+    }
     if (!this.sawGoogle || !looksSignedIn(this.page.url())) return void (this.steady = 0);
     const l = await this.look();
     if (!l || this.head.phase !== "live") return;
@@ -429,8 +442,14 @@ export class Session {
         await this.chooseIndia(l.country).catch(() => {}); // not chosen: the person picks it from the list
         return void (this.again = true);
       }
-      // (l.view: just after a resize the page may still be laid out for the old size.)
-      if (l.view === this.height && l.height > this.height && this.grown < 3 && this.height < MAX_HEIGHT) {
+      // Just after a resize the page may still be laid out for the old size. A resize sent while Chrome changes pages can
+      // also be lost (2026-12-28: a page stayed cut off at 400 px), so it is sent again until both agree.
+      if (l.view !== this.height && ++this.wrongSize < 10) {
+        if (this.wrongSize > 1) await this.resize(this.height);
+        return void (this.again = true);
+      }
+      this.wrongSize = 0;
+      if (l.height > this.height && this.grown < 3 && this.height < MAX_HEIGHT) {
         this.grown++;
         await this.resize(Math.min(MAX_HEIGHT, l.height));
         return void (this.again = true);

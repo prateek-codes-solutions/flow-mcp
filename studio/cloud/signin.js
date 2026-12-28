@@ -320,8 +320,8 @@ export function openSignin(container, account, { intro, onBack, onSignedIn, onAc
     current?.input.blur();
   });
   img.addEventListener("mousedown", keepFocus);
-  // A long page is one long picture that the phone scrolls itself. Only a drag that starts on a part of Google's page
-  // that scrolls on its own goes to the server, which scrolls that part.
+  // A long page is one long picture that the phone scrolls itself. When a part of Google's page scrolls on its own, our
+  // scrolling is used up first and the rest of the drag moves that part, on the server.
   let drag = null, dragged = false;
   img.addEventListener("pointerdown", (e) => {
     dragged = false;
@@ -336,8 +336,8 @@ export function openSignin(container, account, { intro, onBack, onSignedIn, onAc
     const dy = drag.y - e.clientY;
     if (Math.abs(dy) < 8 && !dragged) return;
     dragged = true;
-    if (drag.inside) return void (drag.left = dy);
     stage.scrollTop = drag.top + dy;
+    drag.left = drag.inside ? dy - (stage.scrollTop - drag.top) : 0;
   });
   img.addEventListener("pointerup", () => {
     if (drag && dragged && Math.abs(drag.left) > 4) send({ type: "scroll", ...drag.at, dy: drag.left * drag.k * 2 }); // twice as far: there is no glide after the finger lifts
@@ -369,6 +369,7 @@ export function openSignin(container, account, { intro, onBack, onSignedIn, onAc
       return;
     }
     if (h.phase === "checking") return waiting("Asking Google…");
+    if (h.phase === "opening" && emailSent) return waiting(live.hidden ? "Opening Google…" : "Almost done…");
     if (h.phase !== "live" || !h.w) return void (h.phase === "live" && waiting("Opening Google…"));
     head = h;
     page.style.aspectRatio = `${h.w} / ${h.h}`;

@@ -89,7 +89,7 @@ async function input(S, s, i) {
     await push(S, s, "checking");
     await sleep(300);
     if (i.text.startsWith("bad")) return push(S, s, "email", null, { error: "Google did not accept that email address. Check the spelling and try again." });
-    return i.text.startsWith("phone") ? push(S, s, "live", "phone") : i.text.startsWith("odd") ? push(S, s, "live", "odd") : push(S, s, "live", "password", { fields: [PW(s.w)], help: true });
+    return i.text.startsWith("long") ? (s.h = 1100, push(S, s, "live", "long", { inner: i.text.startsWith("long2") ? { x: 0, y: 0, w: s.w, h: 1100 } : null })) : i.text.startsWith("phone") ? push(S, s, "live", "phone") : i.text.startsWith("odd") ? push(S, s, "live", "odd") : push(S, s, "live", "password", { fields: [PW(s.w)], help: true });
   }
   if (i.type === "help") return push(S, s, "live", "options");
   if (i.type === "tap" && s.name === "phone") return push(S, s, "live", "phone", { options: COUNTRIES });
