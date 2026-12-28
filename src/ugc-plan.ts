@@ -186,6 +186,7 @@ export function agyPrompt(input: AdInput, length: Length, retryNote?: string): s
     "- Sound like a real friend sending a voice note, not an advert: first person (main, mujhe in Hinglish and Hindi), short punchy sentences of 3 to 8 words, contractions and natural fillers used sparingly (yaar, honestly, sach bataun), one emotion per clip, concrete details instead of adjectives.",
     "- Follow each clip's role above as one story. Every clip ends on a complete sentence; clip 1 ends on a line that makes you want to hear the next one.",
     '- The call to action is a friend\'s nudge ("Trust me, ek baar try karke dekho", "Main toh ab iske bina nahi sota"). Never "order karna", "wait mat karna", "link pe click karo" or any other sales line.',
+    '- If the seller\'s own words above say where to buy (for example "link in bio"), the last clip must mention it, said the way a friend would ("Link bio mein hai, ek baar dekh lena"). If they do not, never mention a link.',
     "- Silently draft three different hooks, pick the most scroll-stopping one, and return only the final script.",
     "- The tone, in two Hinglish examples for other products (learn the tone, do not copy them):",
     '  Bland: "Agar aapko glowing skin chahiye, toh yeh serum zaroor try karo, bahut accha hai."',
