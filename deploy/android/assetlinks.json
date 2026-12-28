@@ -1,0 +1,1 @@
+[{ "relation": ["delegate_permission/common.handle_all_urls"], "target": { "namespace": "android_app", "package_name": "app.ugcadmaker", "sha256_cert_fingerprints": ["B6:54:77:3B:60:ED:D6:CC:72:E6:BC:91:04:9C:4F:D6:F6:E3:6B:EE:3D:C3:CA:76:F3:37:62:4D:F8:2A:21:1E"] } }]

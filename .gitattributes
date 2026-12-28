@@ -1,2 +1,5 @@
 *.cmd text eol=crlf
 *.command text eol=lf
+*.sh text eol=lf
+*.service text eol=lf
+*.tmpl text eol=lf

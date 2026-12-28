@@ -98,12 +98,26 @@ export async function getFlowPage(): Promise<Page> {
   if (only && !existing) throw new Error(`No Flow tab whose address contains "${only}" (FLOW_MCP_TAB).`);
   if (existing) {
     await ensureEnglish(existing);
+    await skipTours(existing);
     return existing;
   }
   const page = await context.newPage();
   await page.goto(inEnglish(FLOW_URL), { waitUntil: "domcontentloaded" });
   await ensureEnglish(page);
+  await skipTours(page);
   return page;
+}
+
+// An account's first visit gets a tour over a dark cover ("1 / 3 Welcome to the new Flow homepage", Next | Skip; mapped
+// 2026-12-28 on a new sign-in) that keeps every button out of reach. Whenever one is in the way of an action, press Skip.
+const toured = new WeakSet<Page>();
+async function skipTours(page: Page): Promise<void> {
+  if (toured.has(page)) return;
+  toured.add(page);
+  const skip = page.locator(".walkthrough-dialog").getByRole("button", { name: "Skip", exact: true });
+  await page.addLocatorHandler(skip, async () => {
+    await skip.click({ timeout: 3000 }).catch(() => undefined);
+  }, { noWaitAfter: true });
 }
 
 // Reloads Flow in English when it is showing in another language (a page the user opened by hand, or Flow redirecting

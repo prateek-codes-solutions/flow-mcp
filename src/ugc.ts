@@ -2,33 +2,19 @@
 // UGC Ad Maker: a one-click local app. A page on 127.0.0.1:8850 takes a product photo, a model photo and a few lines of
 // text; Antigravity (agy) writes the script; one flow-mcp worker per Google account makes the clips in Flow, one at a
 // time; ffmpeg joins them. Any failure stops the whole ad before more credits are spent - nothing is ever retried.
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { homedir } from "node:os";
-import { extname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { FFMPEG_HINT, IS_WIN, openUrl } from "./platform.js";
+import { IS_WIN, openUrl } from "./platform.js";
 import { inside, readBody, sendFile } from "./server.js";
 import {
-  FLOW_MODEL,
-  agyPrompt,
   chooseAccounts,
   clipCost,
   clipPlan,
-  clipTrims,
-  flowPrompt,
-  TRANSITION,
-  expectedSeconds,
-  parseAgyOutput,
-  retryNoteFor,
-  scriptSchema,
-  speechWindow,
-  tooLong,
   type AccountNo,
   type AdInput,
   type Clip,
@@ -38,6 +24,26 @@ import {
   type Resolution,
   type Script,
 } from "./ugc-plan.js";
+import {
+  McpWorker,
+  Stop,
+  advice,
+  errText,
+  joinClips,
+  levels,
+  makeClip,
+  pad,
+  patient,
+  probe,
+  runAgy,
+  tail,
+  writeScript,
+  type AgyResult,
+  type Obj,
+  type Worker,
+} from "./ugc-pipeline.js";
+
+export { McpWorker, levels, type AgyResult, type Worker };
 
 export const APP_HOME = process.env.UGC_HOME ?? join(homedir(), ".ugc-ad-maker");
 export const ADS_DIR = process.env.UGC_ADS_DIR ?? join(homedir(), "Videos", "UGC Ads");
@@ -46,16 +52,9 @@ const ACCOUNTS_FILE = join(APP_HOME, "accounts.json");
 const LOG_FILE = join(APP_HOME, "log.txt");
 const PORT = Number(process.env.UGC_PORT ?? 8850);
 const PAGE = fileURLToPath(new URL("../studio/ugc.html", import.meta.url));
-const WORKER = fileURLToPath(new URL("./index.js", import.meta.url));
 const LOGIN = fileURLToPath(new URL("./login.js", import.meta.url));
-const FFPROBE = process.env.FLOW_MCP_FFPROBE ?? "ffprobe";
-const FFMPEG = process.env.FLOW_MCP_FFMPEG ?? "ffmpeg";
 const MAX_UPLOAD = 20 * 1024 * 1024;
-const CLIP_DEADLINE_MS = 20 * 60_000;
 const ACCOUNTS: AccountNo[] = [1, 2];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Obj = Record<string, any>;
 
 export function log(msg: string): void {
   try {
@@ -66,8 +65,6 @@ export function log(msg: string): void {
   }
 }
 
-const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const tail = (s: string, n = 600) => s.trim().slice(-n);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // Each account has its own flow-mcp home (Chrome profile), Chrome debugging port and Studio port, so the two accounts
@@ -81,17 +78,6 @@ export const accountEnv = (n: AccountNo): Record<string, string> => ({
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The ad pipeline. Everything outside this process comes in through Deps, so a test can run it with fakes.
-
-export interface Worker {
-  call(tool: string, args: object, timeoutMs?: number): Promise<Obj>;
-}
-
-export interface AgyResult {
-  code: number | null;
-  stdout: string;
-  stderr: string;
-  timedOut?: boolean;
-}
 
 export interface Deps {
   worker(n: AccountNo): Worker;
@@ -110,30 +96,8 @@ export interface AdRequest extends AdInput {
   resolution: Resolution;
 }
 
-class Stop extends Error {
-  constructor(
-    message: string,
-    readonly account: AccountNo | null = null,
-    readonly clip: number | null = null,
-  ) {
-    super(message);
-  }
-}
-
-const pad = (n: number) => String(n).padStart(2, "0");
 export function adId(d = new Date()): string {
   return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-}
-
-// What to tell a non-technical user next to Flow's own words.
-function advice(message: string): string {
-  if (/unusual activity|captcha|recaptcha|verify (that )?you/i.test(message))
-    return "Google has paused this account for unusual activity. Wait a few hours before making another ad, and check the account's Chrome window.";
-  if (/rate.?limit|too many|quota|try again later|limit reached/i.test(message)) return "Google is limiting how fast this account can make videos. Wait an hour or so, then try again.";
-  if (/policy|refused|violat|prominent|public figure/i.test(message)) return "Flow refused to make this clip. Try a different model photo, or change the product description or what the person says.";
-  if (/timed? ?out|took (longer|too long)/i.test(message)) return "Flow took too long. Check the account's Chrome window, then try again.";
-  if (/not signed in|sign in/i.test(message)) return "Sign in to that account again on this page, then make the ad again.";
-  return "";
 }
 
 export class Ad {
@@ -234,26 +198,11 @@ export class Ad {
     }
   }
 
-  // Tools that answer still_working (new project, assemble) carry on in the worker; flow_wait collects the answer.
-  private async patient(w: Worker, tool: string, args: object): Promise<Obj> {
-    let r = await w.call(tool, args);
-    const deadline = Date.now() + 15 * 60_000;
-    while (r?.still_working) {
-      if (Date.now() > deadline) throw new Error(`${tool} took longer than 15 minutes.`);
-      const t = await w.call("flow_wait", { job_ids: [r.task_id], timeout_seconds: 40 });
-      if (!t.finished) continue;
-      const task = t.tasks?.[0] ?? {};
-      if (task.status === "done") return (task.result ?? {}) as Obj;
-      throw new Error(task.error ?? task.note ?? `${tool} ended with status "${task.status}".`);
-    }
-    return r;
-  }
-
   private async credits(d: Deps, a: AccountNo): Promise<number> {
     this.where = { account: a, clip: null };
     const w = d.worker(a);
     this.step = `Opening a new Flow project on Account ${a} (a Chrome window may appear - leave it open)`;
-    await this.patient(w, "flow_new_project", { title: `UGC ${this.id}` });
+    await patient(w, "flow_new_project", { title: `UGC ${this.id}` });
     this.step = `Checking Account ${a}'s credits`;
     const flow = (await w.call("flow_status", {})).flow as Obj | undefined;
     if (!flow?.signedIn) {
@@ -283,48 +232,20 @@ export class Ad {
     this.perAccount = choice.perAccount;
   }
 
-  private async askAgy(d: Deps, prompt: string, schemaFile: string): Promise<Script> {
-    const r = await d.agy(["-p", prompt, "--mode", "plan", "--output-format", "json", "--json-schema", schemaFile, "--print-timeout", "300s"], this.dir);
-    if (r.timedOut) throw new Stop("Antigravity took more than 5 minutes to write the script, so it was stopped. Try again; if it keeps happening, check that Antigravity works by opening it. Nothing was spent.");
-    if (r.code !== 0) {
-      const said = tail(r.stderr || r.stdout, 400);
-      throw new Stop(
-        `Antigravity could not write the script${r.code === null ? "" : ` (exit code ${r.code})`}. If it is not signed in, open a Command Prompt and run: agy login. Nothing was spent.${said ? ` Its message: ${said}` : ""}`,
-      );
-    }
-    try {
-      return parseAgyOutput(r.stdout, this.plan.length);
-    } catch (e) {
-      const said = tail(r.stderr, 300);
-      throw new Stop(`${errText(e)} Try again. Nothing was spent.${said ? ` Antigravity's message: ${said}` : ""}`);
-    }
-  }
+  private log = (msg: string) => log(`[ad ${this.id}] ${msg}`);
 
   private async write(d: Deps) {
     this.set("writing", "Writing the script with Antigravity (about a minute)");
-    mkdirSync(this.dir, { recursive: true });
-    const product = join(this.dir, `product${extname(this.req.productPhoto).toLowerCase()}`);
-    const model = join(this.dir, `model${extname(this.req.modelPhoto).toLowerCase()}`);
-    copyFileSync(this.req.productPhoto, product);
-    copyFileSync(this.req.modelPhoto, model);
-    const schemaFile = join(this.dir, "script-schema.json");
-    writeFileSync(schemaFile, JSON.stringify(scriptSchema(this.plan.length), null, 2));
-    this.refs = [product, model];
-    const input: AdInput = { ...this.req, productPhoto: product, modelPhoto: model };
-    let script = await this.askAgy(d, agyPrompt(input, this.req.length), schemaFile);
-    let long = tooLong(script);
-    if (long.length) {
-      log(`[ad ${this.id}] lines too long, asking once more: ${JSON.stringify(long)}`);
-      this.step = "Some lines were too long to say in time; asking Antigravity for shorter ones";
-      script = await this.askAgy(d, agyPrompt(input, this.req.length, retryNoteFor(long)), schemaFile);
-      long = tooLong(script);
-      if (long.length) {
-        throw new Stop(
-          `Antigravity's lines are still too long to say in time (${long.map((l) => `clip ${l.clip}: ${l.words} words, at most ${l.limit}`).join("; ")}). Shorten "what to say" and try again. Nothing was spent.`,
-        );
-      }
-    }
-    writeFileSync(join(this.dir, "script.json"), JSON.stringify(script, null, 2));
+    const { script, refs } = await writeScript({
+      agy: d.agy,
+      dir: this.dir,
+      input: this.req,
+      length: this.req.length,
+      clipCount: this.plan.length,
+      log: this.log,
+      step: (s) => (this.step = s),
+    });
+    this.refs = refs;
     this.script = script;
   }
 
@@ -338,59 +259,24 @@ export class Ad {
     const count = this.plan.length;
     for (const [i, c] of this.plan.entries()) {
       this.where = { account: c.account, clip: c.n };
-      const cost = clipCost(c.seconds, resolution);
       const label = `Making clip ${c.n} of ${count} on Account ${c.account}`;
       // A reel shows "switching" until Account 2's first clip is actually under way.
       if (length === 32 && i === 2) this.set("switching", "Switching to Account 2 for clips 3 and 4");
       else this.set("clip", label);
       this.clipState[i] = { status: "rendering", progress: null };
-      const w = d.worker(c.account);
-      const queued = await w.call("flow_generate", {
-        project: this.project,
-        scenes: [
-          {
-            type: "video",
-            model: FLOW_MODEL,
-            aspect_ratio: "9:16",
-            resolution,
-            duration: c.seconds,
-            reference_images: this.refs,
-            retries: 0,
-            max_credits: cost,
-            prompt: flowPrompt(this.script!, this.req.productName, i, c.seconds, language),
-          },
-        ],
-      });
-      const id = queued.jobs?.[0]?.id as string | undefined;
-      if (!id) throw new Error("Flow did not accept the clip (no job was queued)");
-      log(`[ad ${this.id}] clip ${c.n} queued as job ${id} on account ${c.account}`);
-      const deadline = Date.now() + CLIP_DEADLINE_MS;
-      let job: Obj | undefined;
-      for (;;) {
-        const r = await w.call("flow_wait", { job_ids: [id], timeout_seconds: 40 });
-        job = (r.jobs as Obj[] | undefined)?.find((j) => j.id === id);
-        if (!job) throw new Error("Flow lost track of the clip");
-        if (r.finished || !["queued", "running"].includes(job.status)) break;
-        if (Date.now() > deadline) throw new Error(`Clip ${c.n} took longer than ${CLIP_DEADLINE_MS / 60_000} minutes`);
+      const opts = { project: this.project, refs: this.refs, script: this.script!, productName: this.req.productName, language, resolution, index: i, clip: c };
+      await makeClip(d.worker(c.account), { ...opts, dest: join(this.dir, `scene-${pad(c.n)}.mp4`), log: (m) => this.log(`${m} (account ${c.account})`) }, (job, pct) => {
         if (job.status === "running" && this.phase === "switching") this.set("clip", label);
-        const pct = Number(String(job.progress ?? "").match(/(\d+)%/)?.[1] ?? NaN);
-        this.clipState[i].progress = Number.isFinite(pct) ? pct : null;
-        if (this.phase === "switching") continue;
+        this.clipState[i].progress = pct;
+        if (this.phase === "switching") return;
         this.step =
           job.status === "queued"
             ? `${label}: waiting a moment before starting (Flow is used at a person's pace)`
-            : Number.isFinite(pct)
+            : pct !== null
               ? `${label} (${pct}%)`
               : `${label}${job.progress ? ` (${job.progress})` : ""}`;
-      }
-      if (job.status !== "done") throw new Error(job.error ? `Flow said: "${job.error}"` : `Flow ended the clip with status "${job.status}"`);
-      if (typeof job.credits === "number" && job.credits !== cost)
-        throw new Error(`Flow charged ${job.credits} credits for this clip instead of the planned ${cost}`);
-      const file = (job.files as string[] | undefined)?.[0];
-      if (!file || !existsSync(file)) throw new Error("Flow finished the clip but the video file was not downloaded");
-      copyFileSync(file, join(this.dir, `scene-${pad(c.n)}.mp4`));
+      });
       this.clipState[i] = { status: "done", progress: 100 };
-      log(`[ad ${this.id}] clip ${c.n} done (${job.credits ?? "?"} credits): ${file}`);
     }
     this.where = { account: null, clip: null };
   }
@@ -400,175 +286,22 @@ export class Ad {
     const a = this.plan[0].account;
     this.where = { account: a, clip: null };
     const clips = this.plan.map((c) => join(this.dir, `scene-${pad(c.n)}.mp4`));
-    // Cut the room tone around each clip's line, so the ad jumps from the last word of one clip to the first of the next.
-    this.step = "Trimming the quiet bits between the clips";
-    const durations: number[] = [];
-    const windows: ReturnType<typeof speechWindow>[] = [];
-    for (const [i, f] of clips.entries()) {
-      durations.push((await d.probe(f)).duration);
-      const w = speechWindow(await d.levels(f));
-      if (!w) log(`[ad ${this.id}] clip ${this.plan[i].n}: no clear speech found, kept whole`);
-      windows.push(w);
-    }
-    const trims = clipTrims(windows, durations);
-    const expected = expectedSeconds(trims);
-    log(`[ad ${this.id}] speech ${JSON.stringify(windows)} trims ${JSON.stringify(trims)} expected ${expected} s`);
-    this.step = "Joining the clips into one video";
-    const r = await this.patient(d.worker(a), "flow_assemble", { project: this.project, clips, trims, transition: TRANSITION, loudness: -14, output_name: "final" });
-    const out = r.output as string | undefined;
-    if (!out || !existsSync(out)) throw new Error("Joining the clips did not produce a video");
-    const final = join(this.dir, "final.mp4");
-    copyFileSync(out, final);
-    this.step = "Checking the finished video";
-    const p = await d.probe(final);
-    if (!p.audio) throw new Stop(`The finished video has no sound, so it was not marked done. The clips are saved in ${this.dir}.`, a);
-    if (!(Math.abs(p.duration - expected) <= 0.5))
-      throw new Stop(
-        `The finished video is ${Number.isFinite(p.duration) ? p.duration.toFixed(1) : "an unknown number of"} seconds long instead of about ${expected.toFixed(1)}. The clips are saved in ${this.dir}.`,
-        a,
-      );
+    const { final, seconds } = await joinClips(d, d.worker(a), {
+      dir: this.dir,
+      project: this.project,
+      clips,
+      names: this.plan.map((c) => c.n),
+      account: a,
+      savedNote: `The clips are saved in ${this.dir}.`,
+      log: this.log,
+      step: (s) => (this.step = s),
+    });
     this.where = { account: null, clip: null };
     this.final = final;
-    this.seconds = Math.round(p.duration * 10) / 10;
+    this.seconds = seconds;
     this.set("done", `Your ${this.seconds}-second ad is ready. It is saved in Videos > UGC Ads > ${this.id}.`);
     d.open(final);
   }
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// The real dependencies: flow-mcp workers over MCP stdio, the agy CLI, ffprobe.
-
-export class McpWorker implements Worker {
-  private client?: Promise<Client>;
-  private transport?: StdioClientTransport;
-
-  constructor(private n: AccountNo) {}
-
-  private async connect(): Promise<Client> {
-    const env: Record<string, string> = {};
-    for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
-    const transport = new StdioClientTransport({ command: process.execPath, args: [WORKER], env: { ...env, ...accountEnv(this.n) }, stderr: "pipe" });
-    transport.stderr?.on("data", (b: Buffer) => log(`[account ${this.n}] ${b.toString().trimEnd()}`));
-    const client = new Client({ name: "ugc-ad-maker", version: "1.0.0" });
-    client.onclose = () => {
-      log(`[account ${this.n}] worker closed`);
-      this.client = undefined;
-    };
-    await client.connect(transport);
-    this.transport = transport;
-    log(`[account ${this.n}] worker started (pid ${transport.pid})`);
-    return client;
-  }
-
-  async call(tool: string, args: object, timeoutMs = 5 * 60_000): Promise<Obj> {
-    this.client ??= this.connect().catch((e) => {
-      this.client = undefined;
-      throw new Error(`Could not start the Flow helper for Account ${this.n}: ${errText(e)}`);
-    });
-    const client = await this.client;
-    log(`[account ${this.n}] -> ${tool} ${JSON.stringify(args).slice(0, 300)}`);
-    let result: Obj;
-    try {
-      result = (await client.callTool({ name: tool, arguments: args as Record<string, unknown> }, undefined, { timeout: timeoutMs })) as Obj;
-    } catch (e) {
-      log(`[account ${this.n}] <- ${tool} FAILED ${errText(e)}`);
-      throw new Error(`The Flow helper did not answer ${tool}: ${errText(e)}`);
-    }
-    const text = String(result.content?.[0]?.text ?? "");
-    log(`[account ${this.n}] <- ${tool}${result.isError ? " ERROR" : ""} ${text.slice(0, 600).replace(/\s+/g, " ")}`);
-    let data: Obj;
-    try {
-      data = JSON.parse(text) as Obj;
-    } catch {
-      if (result.isError) throw new Error(text || `${tool} failed`);
-      throw new Error(`${tool} answered something unreadable: ${text.slice(0, 200)}`);
-    }
-    if (result.isError) throw new Error(String(data.error ?? text));
-    return data;
-  }
-
-  // Synchronous kill first: this runs from process 'exit', where async work never finishes, and a worker whose stdin
-  // closed stays alive (its Studio HTTP server keeps it running) and would hold its port into the next start.
-  close(): void {
-    const pid = this.transport?.pid;
-    if (pid) {
-      try {
-        process.kill(pid);
-      } catch {
-        // Already gone.
-      }
-    }
-    void this.transport?.close().catch(() => undefined);
-    this.client = undefined;
-  }
-}
-
-function findAgy(): string | null {
-  try {
-    const found = execFileSync(IS_WIN ? "where" : "which", ["agy"], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    // Without a shell only a real executable can be started, never a .cmd wrapper.
-    const exe = IS_WIN ? found.find((p) => /\.exe$/i.test(p)) : found[0];
-    if (exe) return exe;
-  } catch {
-    // Not on PATH; try the default install folder.
-  }
-  const local = process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, "agy", "bin", "agy.exe") : "";
-  return local && existsSync(local) ? local : null;
-}
-
-function runAgy(args: string[], cwd: string): Promise<AgyResult> {
-  const exe = findAgy();
-  if (!exe) {
-    return Promise.reject(
-      new Stop("Antigravity CLI (agy) is not installed or not signed in. It writes the script. Install Antigravity, open a Command Prompt, run: agy login, then try again. Nothing was spent."),
-    );
-  }
-  log(`agy: ${exe} (cwd ${cwd})`);
-  return new Promise((ok) => {
-    const child = spawn(exe, args, { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
-    child.stdout.on("data", (b: Buffer) => (stdout += b.toString()));
-    child.stderr.on("data", (b: Buffer) => (stderr += b.toString()));
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill();
-    }, 330_000);
-    child.on("error", (e) => {
-      clearTimeout(timer);
-      ok({ code: null, stdout, stderr: `${stderr}\n${e.message}` });
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      log(`agy exit ${code}${timedOut ? " (timed out)" : ""}; stdout ${tail(stdout, 1500)}; stderr ${tail(stderr, 800)}`);
-      ok({ code, stdout, stderr, timedOut });
-    });
-  });
-}
-
-async function probe(file: string): Promise<{ audio: boolean; duration: number }> {
-  const { stdout } = await promisify(execFile)(FFPROBE, ["-v", "error", "-show_entries", "stream=codec_type:format=duration", "-of", "json", file], { windowsHide: true }).catch(
-    (e: NodeJS.ErrnoException & { stderr?: string }) => {
-      throw new Error(e.code === "ENOENT" ? `FFmpeg is not installed (${FFMPEG_HINT}), so the finished video could not be checked` : `ffprobe could not read the finished video: ${tail(e.stderr ?? errText(e), 300)}`);
-    },
-  );
-  const data = JSON.parse(stdout) as { streams?: { codec_type?: string }[]; format?: { duration?: string } };
-  return { audio: Boolean(data.streams?.some((s) => s.codec_type === "audio")), duration: Number(data.format?.duration) };
-}
-
-// "-inf" is digital silence.
-export async function levels(file: string): Promise<number[]> {
-  const af = "aresample=16000,asetnsamples=n=800,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level";
-  const { stderr } = await promisify(execFile)(FFMPEG, ["-hide_banner", "-i", file, "-af", af, "-f", "null", "-"], { windowsHide: true, maxBuffer: 16 * 1024 * 1024 }).catch(
-    (e: NodeJS.ErrnoException & { stderr?: string }) => {
-      throw new Error(e.code === "ENOENT" ? `FFmpeg is not installed (${FFMPEG_HINT}), so the clips could not be joined` : `ffmpeg could not read a clip's sound: ${tail(e.stderr ?? errText(e), 300)}`);
-    },
-  );
-  return [...stderr.matchAll(/lavfi\.astats\.Overall\.RMS_level=(\S+)/g)].map((m) => (Number.isFinite(Number(m[1])) ? Number(m[1]) : -120));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1033,8 +766,8 @@ function startServer(deps: Deps, workers: Record<AccountNo, McpWorker>, updater:
 async function main() {
   mkdirSync(UPLOADS, { recursive: true });
   loadAccounts();
-  const workers: Record<AccountNo, McpWorker> = { 1: new McpWorker(1), 2: new McpWorker(2) };
-  const deps: Deps = { worker: (n) => workers[n], agy: runAgy, probe, levels, open: (f) => openUrl(f), signedOut: markSignedOut };
+  const workers: Record<AccountNo, McpWorker> = { 1: new McpWorker(accountEnv(1), "Account 1", log), 2: new McpWorker(accountEnv(2), "Account 2", log) };
+  const deps: Deps = { worker: (n) => workers[n], agy: (args, cwd) => runAgy(args, cwd, log), probe, levels, open: (f) => openUrl(f), signedOut: markSignedOut };
   const updater = new Updater(runIn, (code) => {
     shutdown();
     server.close();

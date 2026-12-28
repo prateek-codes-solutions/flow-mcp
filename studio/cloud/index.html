@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#ffffff">
+<meta name="description" content="Turn a product photo into a short video ad.">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="UGC Ads">
+<title>UGC Ad Maker</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="preload" href="fonts/figtree.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="app.css">
+<script type="module" src="app.js"></script>
+</head>
+<body class="notabs">
+<div id="banner" class="banner" role="alert" hidden></div>
+<main id="view" tabindex="-1"><p class="loading">Loading…</p></main>
+<nav class="tabs" id="tabs" aria-label="Main" hidden>
+  <div>
+    <a href="#home" data-tab="home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New ad</a>
+    <a href="#history" data-tab="history"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M10 9l5 3-5 3z"/></svg>My ads</a>
+    <a href="#accounts" data-tab="accounts"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg>Account</a>
+  </div>
+</nav>
+<dialog class="sheet" id="sheet" aria-labelledby="sheetTitle">
+  <div class="sheethead"><button type="button" class="x" id="sheetX" aria-label="Close"></button><h2 id="sheetTitle" tabindex="-1"></h2></div>
+  <div class="sheetbody" id="sheetBody"></div>
+</dialog>
+<p id="live" class="sr" aria-live="polite"></p>
+</body>
+</html>
